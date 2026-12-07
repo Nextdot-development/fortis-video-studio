@@ -1,0 +1,171 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { Loader2 } from "lucide-react";
+import { AutosaveBar } from "@/components/autosave-bar";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
+import { Slider } from "@/components/ui/slider";
+import type { FullEdit } from "@/hooks/use-edit";
+import { useAutosave } from "@/hooks/use-autosave";
+import type { Edit } from "@/lib/edits";
+import { clock } from "@/lib/client/time";
+import { COLOUR_KEYS, DEFAULT_COLOUR, effectiveColour, MAX_ENHANCE, withDefaults, type Colour } from "@/lib/render/settings";
+import { cn } from "@/lib/utils";
+
+type Measured = Pick<Colour, "autoTemperature" | "autoExposure" | "autoContrast" | "autoSaturation">;
+
+/** What Enhance does to this shot, in words ("brighter, warmer"). */
+function enhanceWords(c: Colour): string {
+  const words: string[] = [];
+  if (c.autoExposure) words.push(c.autoExposure > 0 ? "brighter" : "a little darker");
+  if (c.autoContrast > 0) words.push("more contrast");
+  if (c.autoSaturation > 0) words.push("richer colour");
+  if (c.autoTemperature) words.push(c.autoTemperature > 0 ? "warmer" : "cooler");
+  return words.join(", ");
+}
+
+const SLIDERS: { key: keyof Colour; label: string; left: string; right: string; min: number }[] = [
+  { key: "temperature", label: "Temperature (white balance)", left: "Cooler", right: "Warmer", min: -1 },
+  { key: "exposure", label: "Exposure", left: "Darker", right: "Brighter", min: -1 },
+  { key: "contrast", label: "Contrast", left: "Flatter", right: "Punchier", min: -1 },
+  { key: "saturation", label: "Saturation", left: "Less colour", right: "More colour", min: -1 },
+  { key: "smooth", label: "Smoothness (skin)", left: "Natural", right: "Smoother", min: 0 },
+];
+
+type Props = { edit: FullEdit; save: (patch: Partial<Edit>) => Promise<true | string> };
+
+const shown100 = (v: number) => `${v > 0 ? "+" : ""}${Math.round(v * 100)}`;
+
+/** Grade of the doctor only. The preview is graded by the same filter as the render. */
+export function ColourTab({ edit, save }: Props) {
+  const saved = withDefaults(edit.settings as never).colour;
+  const [colour, setColour] = useState<Colour>(saved);
+  const [shown, setShown] = useState<Colour>(saved);
+  const duration = edit.recording?.duration ?? 2;
+  const [t, setT] = useState(Math.min(duration / 3, 20));
+  const auto = useAutosave({ value: colour, saved, save: (c) => save({ settings: { colour: c } }) });
+  const graded = Object.values(effectiveColour(colour)).some((v) => Math.abs(v) > 0.001) || colour.smooth > 0;
+  const measured = !!(colour.autoExposure || colour.autoContrast || colour.autoSaturation || colour.autoTemperature);
+  const hasRaw = !!edit.recording?.path;
+  const [enhancing, setEnhancing] = useState(false);
+  const [enhanceNote, setEnhanceNote] = useState<string | null>(null);
+
+  // Set once the shot was measured in this visit and found to need nothing, so it is not measured again.
+  const [checked, setChecked] = useState(false);
+
+  /**
+   * Measures the shot (the first time Enhance is moved) and stores the correction; the strength stays where the
+   * editor put it. The editor's own sliders are left as they are.
+   */
+  async function measure() {
+    setEnhancing(true);
+    setEnhanceNote(null);
+    const res = await fetch(`/api/edits/${edit.id}/enhance`, { cache: "no-store" }).catch(() => null);
+    const body = res ? await res.json().catch(() => ({})) : {};
+    setEnhancing(false);
+    if (!res?.ok) return setEnhanceNote(body.error ?? "Enhance could not measure the recording. Try again.");
+    const s = body.colour as Pick<Colour, "temperature" | "exposure" | "contrast" | "saturation">;
+    const auto: Measured = { autoTemperature: s.temperature, autoExposure: s.exposure, autoContrast: s.contrast, autoSaturation: s.saturation };
+    const nothing = Object.values(auto).every((v) => v === 0);
+    setChecked(nothing);
+    setColour((c) => ({ ...c, ...auto, enhance: nothing ? 0 : c.enhance }));
+    setEnhanceNote(nothing ? "This shot is already well exposed and balanced, so Enhance has nothing to change." : null);
+  }
+  const setEnhance = (v: number) => {
+    setColour((c) => ({ ...c, enhance: v }));
+    if (v > 0 && !measured && !enhancing && !checked && hasRaw) void measure();
+  };
+
+  useEffect(() => {
+    const timer = setTimeout(() => setShown(colour), 250);
+    return () => clearTimeout(timer);
+  }, [colour]);
+
+  const url = (c: Colour) => `/api/edits/${edit.id}/frame?t=${t.toFixed(1)}&${new URLSearchParams(COLOUR_KEYS.map((k) => [k, String(c[k])]))}`;
+  const frame = edit.format === "short" ? "aspect-[9/16] h-72" : "aspect-video w-full max-w-sm";
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Colour</CardTitle>
+        <CardAction>
+          <Badge tone={graded ? "info" : "idle"}>{graded ? "Graded" : "No grading"}</Badge>
+        </CardAction>
+      </CardHeader>
+      <CardContent>
+        <div className="flex flex-col gap-6">
+          <div className="flex flex-wrap gap-4">
+            {[
+              { label: "Before", c: DEFAULT_COLOUR },
+              { label: "After", c: shown },
+            ].map((p) => (
+              <figure key={p.label} className="min-w-0">
+                {hasRaw ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={url(p.c)} alt={`${p.label} grading`} className={cn(frame, "rounded-sm bg-muted object-cover")} />
+                ) : (
+                  <div className={cn(frame, "flex items-center justify-center rounded-sm bg-muted p-4 text-center text-13 text-muted-foreground")}>
+                    No preview: the raw recording was deleted
+                  </div>
+                )}
+                <figcaption className="mt-1.5 text-xs text-muted-foreground">{p.label}</figcaption>
+              </figure>
+            ))}
+          </div>
+          {hasRaw && (
+            <div className="max-w-md">
+              <div className="mb-2 flex justify-between">
+                <Label>Preview moment</Label>
+                <span className="text-13 text-muted-foreground tabular-nums">{clock(t)}</span>
+              </div>
+              <Slider aria-label="Preview moment" min={0} max={Math.max(1, duration - 0.5)} step={0.5} value={[t]} onValueChange={([v]) => setT(v)} />
+            </div>
+          )}
+          <div className="grid max-w-3xl gap-x-8 gap-y-6 @c2:grid-cols-2">
+            {(hasRaw || measured) && (
+              <div onDoubleClick={() => setEnhance(0)} title="Double-click to reset">
+                <div className="mb-2 flex justify-between">
+                  <Label>Enhance</Label>
+                  <span className="flex items-center gap-1.5 text-13 text-muted-foreground tabular-nums">
+                    {enhancing && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
+                    {Math.round(colour.enhance * 100)}%
+                  </span>
+                </div>
+                <Slider aria-label="Enhance" min={0} max={MAX_ENHANCE} step={0.05} value={[colour.enhance]} onValueChange={([v]) => setEnhance(v)} />
+                <div className="mt-1.5 flex justify-between text-xs text-muted-foreground">
+                  <span>Off</span>
+                  <span>Stronger</span>
+                </div>
+                <p className="mt-1.5 text-xs text-muted-foreground" role="status">
+                  {enhancing
+                    ? "Measuring the shot…"
+                    : (enhanceNote ?? (measured ? `Corrects the shot: ${enhanceWords(colour)}.` : "Corrects exposure, contrast, colour and white balance for this shot."))}
+                </p>
+              </div>
+            )}
+            {SLIDERS.map((s) => (
+              <div key={s.key} onDoubleClick={() => setColour((c) => ({ ...c, [s.key]: 0 }))} title="Double-click to reset">
+                <div className="mb-2 flex justify-between">
+                  <Label>{s.label}</Label>
+                  <span className="text-13 text-muted-foreground tabular-nums">{s.min === 0 ? Math.round(colour[s.key] * 100) : shown100(colour[s.key])}</span>
+                </div>
+                <Slider aria-label={s.label} min={s.min} max={1} step={0.01} value={[colour[s.key]]} onValueChange={([v]) => setColour((c) => ({ ...c, [s.key]: v }))} />
+                <div className="mt-1.5 flex justify-between text-xs text-muted-foreground">
+                  <span>{s.left}</span>
+                  <span>{s.right}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+          <p className="text-13 text-muted-foreground">
+            Only the doctor’s footage is graded. Double-click a slider to reset it.
+            {!hasRaw && " The raw recording of this edit was deleted earlier, so the film can’t be rendered again and changes here won’t reach it."}
+          </p>
+        </div>
+        <AutosaveBar state={auto} rendered={edit.status === "done"} onReset={() => setColour(DEFAULT_COLOUR)} resetLabel="Reset all" />
+      </CardContent>
+    </Card>
+  );
+}

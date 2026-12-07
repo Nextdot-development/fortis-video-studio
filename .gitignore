@@ -39,3 +39,17 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# app data (uploads, renders, temp files)
+/storage/*
+!/storage/.gitkeep
+
+# raw brand source files (4 GB): only processed copies go into public/brand
+/fortis_assests/
+
+# whisper.cpp program and model (downloaded locally)
+/tools/whisper/
+/tools/rvm/
+
+# DeepFilterNet noise removal program (downloaded locally)
+/tools/deepfilter/

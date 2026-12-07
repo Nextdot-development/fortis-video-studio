@@ -1,0 +1,113 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { BrollTab } from "@/components/edit-panel/broll-tab";
+import { ColourTab } from "@/components/edit-panel/colour-tab";
+import { CutsTab } from "@/components/edit-panel/cuts-tab";
+import { FilmTab } from "@/components/edit-panel/film-tab";
+import { FramingTab } from "@/components/edit-panel/framing-tab";
+import { QuestionsTab } from "@/components/edit-panel/questions-tab";
+import { SoundTab } from "@/components/edit-panel/sound-tab";
+import { TextTab } from "@/components/edit-panel/text-tab";
+import { TabCount, Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import type { useEdit } from "@/hooks/use-edit";
+import { cutsOf } from "@/lib/render/cuts";
+import { effectiveColour, withDefaults } from "@/lib/render/settings";
+import type { Timeline } from "@/lib/render/timeline";
+
+const TABS = ["film", "questions", "cuts", "broll", "text", "framing", "colour", "sound"] as const;
+type Tab = (typeof TABS)[number];
+
+type Props = Pick<ReturnType<typeof useEdit>, "save" | "send" | "reload"> & {
+  edit: NonNullable<ReturnType<typeof useEdit>["edit"]>;
+  /** Keep the open tab in the URL hash (full page only). */
+  hash?: boolean;
+};
+
+export function EditTabs({ edit, save, send, reload, hash }: Props) {
+  const [tab, setTabState] = useState<Tab>("film");
+  useEffect(() => {
+    if (!hash) return;
+    const t = setTimeout(() => {
+      const h = window.location.hash.slice(1) as Tab;
+      if (TABS.includes(h)) setTabState(h);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [hash]);
+  const setTab = (value: string) => {
+    setTabState(value as Tab);
+    if (hash) window.history.replaceState(null, "", `#${value}`);
+  };
+
+  const timeline = edit.timeline as Timeline | null;
+  const ready = edit.status !== "preparing" && !!edit.recording;
+  const locked = edit.status === "rendering";
+  const look = withDefaults(edit.settings as never);
+  const graded = Object.values(effectiveColour(look.colour)).some((v) => Math.abs(v) > 0.001) || look.colour.smooth > 0;
+  const framed = look.framing.zoom !== 1 || look.framing.x !== 0.5 || look.framing.y !== 0.5;
+  // Myth vs Fact has a Questions tab and no on-screen text (subtitles come from the speech); the others the reverse.
+  const myth = edit.kind === "myth-fact";
+  // BG cut has word-by-word captions from the speech, so no on-screen text either.
+  const shown = TABS.filter((t) => (t === "questions" ? myth : t === "text" ? !myth && edit.kind !== "bg-cut" : true));
+  const counts: Partial<Record<Tab, string | number>> = {
+    questions: timeline?.myth?.cards.filter((c) => c.kind === "question").length,
+    cuts: timeline && edit.recording?.duration ? cutsOf(timeline.segments, edit.recording.duration).length : undefined,
+    broll: edit.brolls.filter((b) => b.path).length,
+    text: timeline?.panels.length,
+    framing: framed ? "on" : undefined,
+    colour: graded ? "on" : undefined,
+  };
+  const labels: Record<Tab, string> = {
+    film: "Film",
+    questions: "Questions",
+    cuts: "Cuts",
+    broll: "B-roll",
+    text: "On-screen text",
+    framing: "Framing",
+    colour: "Colour",
+    sound: "Sound",
+  };
+
+  return (
+    <Tabs value={tab} onValueChange={setTab}>
+      <TabsList aria-label="Edit sections">
+        {shown.map((t) => (
+          <TabsTrigger key={t} value={t} disabled={t !== "film" && (!ready || locked)}>
+            {labels[t]}
+            {counts[t] !== undefined && <TabCount>{counts[t]}</TabCount>}
+          </TabsTrigger>
+        ))}
+      </TabsList>
+      <TabsContent value="film">
+        <FilmTab edit={edit} onChanged={reload} save={save} />
+      </TabsContent>
+      {ready && (
+        <>
+          {myth && (
+            <TabsContent value="questions">
+              <QuestionsTab edit={edit} save={save} onChanged={reload} />
+            </TabsContent>
+          )}
+          <TabsContent value="cuts">
+            <CutsTab edit={edit} save={save} reload={reload} />
+          </TabsContent>
+          <TabsContent value="broll">
+            <BrollTab edit={edit} send={send} />
+          </TabsContent>
+          <TabsContent value="text">
+            <TextTab edit={edit} save={save} />
+          </TabsContent>
+          <TabsContent value="framing">
+            <FramingTab edit={edit} save={save} />
+          </TabsContent>
+          <TabsContent value="colour">
+            <ColourTab edit={edit} save={save} />
+          </TabsContent>
+          <TabsContent value="sound">
+            <SoundTab edit={edit} save={save} />
+          </TabsContent>
+        </>
+      )}
+    </Tabs>
+  );
+}

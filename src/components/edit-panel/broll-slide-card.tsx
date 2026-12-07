@@ -1,0 +1,281 @@
+"use client";
+
+import { useState } from "react";
+import { AlertTriangle, Check, Clock, Move, Plus, RefreshCw, RotateCcw, Trash2 } from "lucide-react";
+import { AutosaveBar } from "@/components/autosave-bar";
+import { BrollAdd } from "@/components/edit-panel/broll-add";
+import { BrollPreview } from "@/components/edit-panel/broll-preview";
+import type { PlateAt } from "@/components/edit-panel/plate-timing";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { Label } from "@/components/ui/label";
+import { Slider } from "@/components/ui/slider";
+import { useAutosave } from "@/hooks/use-autosave";
+import { Input } from "@/components/ui/input";
+import { clock, parseClock } from "@/lib/client/time";
+import type { Broll } from "@/lib/edits";
+import type { FileRef } from "@/lib/prepare";
+import { DEFAULT_BROLL_FRAME, type BrollFrame } from "@/lib/render/settings";
+
+/** Picture controls, in plain words. */
+const CONTROLS: { key: keyof BrollFrame; label: string; min: number; max: number; step: number; show: (v: number) => string; ends: [string, string] }[] = [
+  { key: "scale", label: "Size", min: 0.2, max: 1, step: 0.01, show: (v) => (v >= 0.99 ? "Fills the screen" : `${Math.round(v * 100)}%`), ends: ["Small box", "Full screen"] },
+  { key: "x", label: "Box position, left to right", min: 0, max: 1, step: 0.01, show: (v) => `${Math.round(v * 100)}%`, ends: ["Left", "Right"] },
+  { key: "y", label: "Box position, top to bottom", min: 0, max: 1, step: 0.01, show: (v) => `${Math.round(v * 100)}%`, ends: ["Top", "Bottom"] },
+  { key: "zoom", label: "Zoom into the video", min: 1, max: 4, step: 0.05, show: (v) => `${v.toFixed(1)}×`, ends: ["Whole video", "Closer"] },
+  { key: "focusX", label: "Which part shows, left to right", min: 0, max: 1, step: 0.01, show: (v) => `${Math.round(v * 100)}%`, ends: ["Left side", "Right side"] },
+  { key: "focusY", label: "Which part shows, top to bottom", min: 0, max: 1, step: 0.01, show: (v) => `${Math.round(v * 100)}%`, ends: ["Top", "Bottom"] },
+];
+
+type Props = {
+  slide: { number: number; label: string | null; popup: boolean; context: string };
+  broll: Broll | null;
+  format: "short" | "long";
+  background: string;
+  rendered: boolean;
+  /** Where the b-roll plays now, in recording seconds (null when it is not in the film). */
+  shownAt: PlateAt | null;
+  /** The words it is timed to ("Diabetes"), when it plays as the doctor says them. */
+  cue?: string | null;
+  /** Where the planning document puts it, in recording seconds. */
+  planned: PlateAt | null;
+  /** Why it is not in the film (`left`), or why it was shortened, in plain words. */
+  note: { text: string; left: boolean } | null;
+  onSaveFrame: (slide: number, frame: BrollFrame & { at: PlateAt | null }) => Promise<true | string>;
+  onReplace: (slide: number, ref: FileRef) => Promise<boolean>;
+  onRemove: (slide: number) => Promise<void>;
+};
+
+type Saved = BrollFrame & { at: PlateAt | null };
+
+export function BrollSlideCard({ slide, broll, format, background, rendered, shownAt, cue, planned, note, onSaveFrame, onReplace, onRemove }: Props) {
+  const stored = broll?.settings as (Partial<BrollFrame> & { at?: PlateAt | null }) | undefined;
+  const saved: Saved = { ...DEFAULT_BROLL_FRAME, ...stored, at: stored?.at ?? null };
+  const [frame, setFrame] = useState<Saved>(saved);
+  // Nothing about the video changes until the editor asks: picture controls open with "Move or resize", the upload
+  // with "Replace video" / "Add a video".
+  const [replacing, setReplacing] = useState(false);
+  const [adjusting, setAdjusting] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [timeError, setTimeError] = useState<string | null>(null);
+  // Bumped when the time boxes must show new values (back to the planned time).
+  const [timesShown, setTimesShown] = useState(0);
+  const auto = useAutosave({ value: frame, saved, save: (f) => (broll ? onSaveFrame(slide.number, f) : Promise.resolve(true as const)) });
+
+  // The time boxes show the editor's times, else where it plays now, else where the plan puts it.
+  const times = frame.at ?? shownAt ?? planned;
+  const setTime = (which: "from" | "to", v: number | null) => {
+    if (v === null || !times) return;
+    const next = { ...times, [which]: v };
+    // A start moved past the end moves the whole video, keeping its length.
+    if (which === "from" && next.to - next.from < 0.5) next.to = Math.round((v + (times.to - times.from)) * 10) / 10;
+    if (next.to - next.from < 0.5) return setTimeError("The end must be at least half a second after the start.");
+    setTimeError(null);
+    setFrame((f) => ({ ...f, at: next }));
+  };
+  const backToPlan = () => {
+    setTimeError(null);
+    setFrame((f) => ({ ...f, at: null }));
+    setTimesShown((n) => n + 1);
+  };
+
+  const picture = frame.scale >= 0.99 ? "Fills the whole screen" : `A box, ${Math.round(frame.scale * 100)}% of the screen`;
+
+  return (
+    <div className="rounded-sm border p-4">
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <span className="text-sm font-medium">Slide {slide.number}</span>
+        {slide.popup && <Badge>Pop-up sticker</Badge>}
+        {slide.context && (
+          <span className="min-w-0 flex-1 truncate text-13 text-muted-foreground" title={slide.context}>
+            “{slide.context}”
+          </span>
+        )}
+      </div>
+
+      {broll?.path && !replacing ? (
+        <>
+          <div className="mt-4 flex flex-col gap-5 @c2:flex-row">
+            <div className="flex shrink-0 flex-col gap-1.5">
+              <BrollPreview
+                format={format}
+                frame={frame}
+                src={`/api/brolls/${broll.id}/media`}
+                kind={broll.kind}
+                background={background}
+                width={format === "short" ? 160 : 300}
+                onFrame={adjusting ? (f) => setFrame((x) => ({ ...x, ...f })) : undefined}
+              />
+              <p className="max-w-75 truncate text-xs text-muted-foreground" title={broll.original_name ?? undefined}>
+                {broll.original_name} · {broll.kind === "photo" ? "photo" : `${Math.round((broll.duration ?? 0) * 10) / 10} s video`}
+              </p>
+            </div>
+
+            <div className="flex min-w-0 flex-1 flex-col gap-5">
+              {/* When it plays */}
+              <section className="flex flex-col gap-2">
+                <h4 className="flex items-center gap-1.5 text-13 font-medium">
+                  <Clock className="size-3.5 text-muted-foreground" aria-hidden /> When it plays
+                </h4>
+                {shownAt ? (
+                  <p className="text-13">
+                    Plays from <b className="tabular-nums">{clock(shownAt.from)}</b> to <b className="tabular-nums">{clock(shownAt.to)}</b> of the recording
+                    <span className="text-muted-foreground">{frame.at ? " · time you set" : cue ? ` · when the doctor says “${cue}”` : " · as planned"}</span>
+                  </p>
+                ) : (
+                  <p className="flex items-start gap-1.5 text-13 text-warn">
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                    <span>Not in the film right now. {note?.left ? note.text : "Set a time below."}</span>
+                  </p>
+                )}
+                {shownAt && note && !note.left && <p className="text-xs text-muted-foreground">{note.text}</p>}
+                {times && (
+                  <div key={`${frame.at ? `${frame.at.from}-${frame.at.to}` : `${shownAt?.from}-${shownAt?.to}`}-${timesShown}`} className="flex flex-wrap items-end gap-2">
+                    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                      Start
+                      <TimeBox value={times.from} label={`Slide ${slide.number} video starts at`} onCommit={(v) => setTime("from", v)} />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+                      End
+                      <TimeBox value={times.to} label={`Slide ${slide.number} video ends at`} onCommit={(v) => setTime("to", v)} />
+                    </label>
+                    {frame.at && (
+                      <Button size="sm" variant="ghost" onClick={backToPlan}>
+                        <RotateCcw /> Back to the planned time
+                      </Button>
+                    )}
+                  </div>
+                )}
+                {timeError && <p className="text-xs text-destructive-hover">{timeError}</p>}
+                <p className="text-xs text-muted-foreground">Times are from the original recording, the same as in the planning document.</p>
+              </section>
+
+              {/* Picture */}
+              <section className="flex flex-col gap-2">
+                <h4 className="flex items-center gap-1.5 text-13 font-medium">
+                  <Move className="size-3.5 text-muted-foreground" aria-hidden /> Picture
+                </h4>
+                <div className="flex flex-wrap items-center gap-3">
+                  <p className="text-13">
+                    {picture}
+                    {frame.zoom > 1.001 ? `, zoomed in ${frame.zoom.toFixed(1)}×` : ""}
+                  </p>
+                  <Button size="sm" variant={adjusting ? "default" : "outline"} onClick={() => setAdjusting((v) => !v)}>
+                    {adjusting ? (
+                      <>
+                        <Check /> Done
+                      </>
+                    ) : (
+                      <>
+                        <Move /> Move or resize
+                      </>
+                    )}
+                  </Button>
+                </div>
+                {adjusting && (
+                  <div className="mt-2 grid gap-x-6 gap-y-4 @c3:grid-cols-2">
+                    <p className="text-xs text-muted-foreground @c3:col-span-2">
+                      {frame.scale >= 0.99 ? "Drag the picture to choose which part shows." : "Drag the box to move it. Hold Shift and drag to choose which part of the video shows."}
+                    </p>
+                    {CONTROLS.map((c) => {
+                      const off = (c.key === "x" || c.key === "y") && frame.scale >= 0.99;
+                      return (
+                        <div key={c.key} className={off ? "opacity-50" : undefined}>
+                          <div className="mb-2 flex justify-between gap-2">
+                            <Label>{c.label}</Label>
+                            <span className="text-13 text-muted-foreground tabular-nums">{c.show(frame[c.key])}</span>
+                          </div>
+                          <Slider aria-label={c.label} min={c.min} max={c.max} step={c.step} value={[frame[c.key]]} disabled={off} onValueChange={([v]) => setFrame((f) => ({ ...f, [c.key]: v }))} />
+                          <div className="mt-1 flex justify-between text-xs text-muted-foreground">
+                            <span>{c.ends[0]}</span>
+                            <span>{c.ends[1]}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <div className="@c3:col-span-2">
+                      <Button size="sm" variant="ghost" onClick={() => setFrame((f) => ({ ...DEFAULT_BROLL_FRAME, at: f.at }))}>
+                        <RotateCcw /> Fill the whole screen again
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="outline" onClick={() => (setReplacing(true), setAdjusting(false))}>
+                  <RefreshCw /> Replace video
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setConfirm(true)}>
+                  <Trash2 /> Remove
+                </Button>
+              </div>
+            </div>
+          </div>
+          <AutosaveBar state={auto} rendered={rendered} />
+          <ConfirmDialog
+            open={confirm}
+            title={`Remove the video for slide ${slide.number}?`}
+            description={`${broll.original_name} is taken out of this edit, and the doctor stays on screen during slide ${slide.number} instead.`}
+            confirmLabel="Remove video"
+            onClose={() => setConfirm(false)}
+            onConfirm={() => onRemove(slide.number)}
+          />
+        </>
+      ) : !broll?.path && !adding ? (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <p className="text-13 text-muted-foreground">No video: the doctor stays on screen here.</p>
+          <Button size="sm" variant="outline" onClick={() => setAdding(true)}>
+            <Plus /> Add a video
+          </Button>
+        </div>
+      ) : (
+        <div className="mt-3">
+          <BrollAdd
+            onReady={async (ref) => {
+              const ok = await onReplace(slide.number, ref);
+              if (ok) {
+                setReplacing(false);
+                setAdding(false);
+              }
+              return ok;
+            }}
+            onCancel={() => (setReplacing(false), setAdding(false))}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A time ("0:20", "1:05.5") that takes effect when the editor presses Enter or leaves the box, so half-typed times
+ * ("0", "0:2") are never used. A time it cannot read turns red and goes back to the last good one.
+ */
+function TimeBox({ value, label, onCommit }: { value: number; label: string; onCommit: (v: number) => void }) {
+  const [text, setText] = useState(clock(value));
+  const [bad, setBad] = useState(false);
+  const commit = () => {
+    const v = parseClock(text);
+    if (v === null) {
+      setBad(true);
+      setText(clock(value));
+      return;
+    }
+    setBad(false);
+    if (Math.abs(v - value) > 0.04) onCommit(v);
+  };
+  return (
+    <Input
+      value={text}
+      aria-label={label}
+      aria-invalid={bad}
+      className="w-24 font-mono text-13 tabular-nums"
+      onChange={(e) => (setText(e.target.value), setBad(false))}
+      onBlur={commit}
+      onKeyDown={(e) => e.key === "Enter" && (e.currentTarget as HTMLInputElement).blur()}
+    />
+  );
+}
