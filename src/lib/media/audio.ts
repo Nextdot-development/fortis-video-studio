@@ -15,6 +15,8 @@ export type AudioAnalysis = {
   /** Integrated loudness, LUFS. */
   loudness: number;
   pauses: Pause[];
+  /** Stretches where only someone else is heard, faintly (findOtherVoices). */
+  others: Pause[];
   /** 10 ms frame levels in dB, rounded, for finding the quietest moment. */
   levels: number[];
 };
@@ -119,6 +121,54 @@ export function findPauses(levels: number[], opts: { threshold?: number } = {}) 
 
 const round = (n: number) => Math.round(n * 1000) / 1000;
 
+/**
+ * Someone off camera (2026-12-15: the person who reads the question to the doctor, or prompts them) is heard through
+ * the doctor's own microphone, far fainter. Measured on 19 recordings: the doctor's stretches of speech lie within 8 dB
+ * of their usual level; the prompter's were 10–22 dB under it, the room another 20 dB lower.
+ */
+export const OTHER_VOICE = { below: 10, clearOfRoom: 25, minSound: 0.5, tail: { gap: 0.25, length: 0.3 } };
+
+/**
+ * Stretches between the main speaker's words in which only faint speech is heard, silences included: from where the
+ * main speaker stops to where they start again (0 and the file's end at the edges). Sounds are what lies between two
+ * pauses; one is faint when its loud tenth is OTHER_VOICE.below under the speaker's usual. A short soft sound right
+ * after the speaker's words is the end of them. None in a recording whose room is nearly as loud as the speaker.
+ */
+export function findOtherVoices(levels: number[], found: { floor: number; pauses: Pause[] }): Pause[] {
+  const V = OTHER_VOICE;
+  const end = round(levels.length * FRAME);
+  const sounds: { start: number; end: number; level: number }[] = [];
+  let at = 0;
+  for (const p of [...found.pauses, { start: end, end }]) {
+    const part = levels.slice(Math.round(at / FRAME), Math.round(p.start / FRAME));
+    if (part.length) sounds.push({ start: at, end: p.start, level: percentile(part.sort((a, b) => a - b), 0.9) });
+    at = p.end;
+  }
+  // The speaker's usual level: the middle one, each sound counted by its length.
+  const total = sounds.reduce((s, x) => s + x.end - x.start, 0);
+  let seen = 0;
+  const usual = [...sounds].sort((a, b) => a.level - b.level).find((x) => (seen += x.end - x.start) >= total / 2)?.level;
+  if (usual === undefined || usual - found.floor < V.clearOfRoom) return [];
+
+  const out: Pause[] = [];
+  let from = 0;
+  let faint = 0;
+  const close = (to: number) => {
+    if (faint >= V.minSound) out.push({ start: round(from), end: round(to) });
+  };
+  for (const s of sounds) {
+    const own = s.level > usual - V.below;
+    const tail = !own && from > 0 && faint === 0 && s.start - from <= V.tail.gap && s.end - s.start <= V.tail.length;
+    if (own) close(s.start);
+    if (own || tail) {
+      from = s.end;
+      faint = 0;
+    } else faint += s.end - s.start;
+  }
+  close(end);
+  return out;
+}
+
 export async function analyseAudio(file: string): Promise<AudioAnalysis> {
   const [samples, loud] = await Promise.all([decode(file), analyseLoudness(file)]);
   const per = Math.round(RATE * FRAME);
@@ -128,8 +178,32 @@ export async function analyseAudio(file: string): Promise<AudioAnalysis> {
     for (let k = i; k < i + per; k++) sum += samples[k] * samples[k];
     levels.push(Math.max(-100, Math.round(10 * Math.log10(sum / per + 1e-12))));
   }
-  return { ...findPauses(levels), ...loud, levels };
+  const found = findPauses(levels);
+  return { ...found, others: findOtherVoices(levels, found), ...loud, levels };
 }
 
 /** Gain that keeps the true peak at or under −1 dBFS. */
 export const safeGain = (peak: number) => Math.round(Math.max(0, -1 - peak) * 10) / 10;
+
+/** The speech models hear this much at a time at most, parted at pauses (seconds). */
+export const PIECE = 25;
+
+/**
+ * A recording parted in the middle of its longest pauses into pieces the models can take. Nothing is left out but pieces
+ * that are all silence: a pause may only be someone far quieter than the rest.
+ */
+export function speechPieces(pauses: Pause[], duration: number, most = PIECE): { from: number; to: number }[] {
+  const out: { from: number; to: number }[] = [];
+  for (let from = 0; from < duration - 0.05; ) {
+    let to = Math.min(duration, from + most);
+    if (to < duration) {
+      // The longest pause in the piece's second half, else its last one, else cut where it is full.
+      const inside = pauses.map((p) => ({ at: (p.start + p.end) / 2, length: p.end - p.start })).filter((p) => p.at > from + 1 && p.at <= to);
+      const best = inside.filter((p) => p.at >= from + most / 2).sort((a, b) => b.length - a.length)[0] ?? inside.at(-1);
+      if (best) to = best.at;
+    }
+    if (!pauses.some((p) => p.start <= from + 0.01 && p.end >= to - 0.01)) out.push({ from, to });
+    from = to;
+  }
+  return out;
+}

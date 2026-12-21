@@ -21,9 +21,13 @@ const jobs: Map<string, Job> = ((globalThis as { __driveImports?: Map<string, Jo
 
 const view = (j: Job): DriveImport => ({ id: j.id, status: j.status, files: j.files, done: j.done, error: j.error });
 
-/** Lists the files behind the link and starts downloading them one after another. */
-export async function startDriveImport(url: string): Promise<DriveImport> {
-  const listed = await resolveDriveLink(url);
+/**
+ * Lists the files behind the link (or each of several links, in order: a recording in parts shared one by one) and
+ * starts downloading them one after another; they are joined in that order.
+ */
+export async function startDriveImport(url: string | string[]): Promise<DriveImport> {
+  const listed = [];
+  for (const u of Array.isArray(url) ? url : [url]) listed.push(...(await resolveDriveLink(u)));
   const job: Job = {
     id: randomUUID(),
     status: "downloading",

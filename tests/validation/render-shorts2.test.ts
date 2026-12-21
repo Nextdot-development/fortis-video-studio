@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { tempDir } from "../helpers/clips";
 import { analyseAudio } from "@/lib/media/audio";
 import { ffmpeg } from "@/lib/media/ffmpeg";
 import { probe } from "@/lib/media/probe";
@@ -20,6 +21,10 @@ const OUT = "storage/compare";
 describe.skipIf(!existsSync(RAW) || !existsSync("storage/brand/manifest.json"))("render Shorts 2 from the real raw recording", () => {
   it("makes a film the length of the sample and saves side-by-side frames", async () => {
     await mkdir(OUT, { recursive: true });
+    // Films and working files go in a temporary folder, deleted afterwards: only the comparison pictures and notes are
+    // kept in storage/compare.
+    const scratch = await tempDir();
+    onTestFinished(() => rm(scratch, { recursive: true, force: true }));
     // Stand-in b-roll: the editor's own b-roll shots, cut from the sample clear of its transitions
     // (each shot's first 0.25 s is the sample's slide, and earlier frames are the doctor).
     const brolls = [];
@@ -32,17 +37,17 @@ describe.skipIf(!existsSync(RAW) || !existsSync("storage/brand/manifest.json"))(
     const info = await probe(RAW);
     const audio = await analyseAudio(RAW);
     const timeline = buildTimeline({ plan, pauses: audio.pauses, duration: info.duration, format: "short", slidesWithMedia: [1, 2, 3] });
-    const out = path.join(OUT, "shorts2-ours.mp4");
+    const out = path.join(scratch, "shorts2-ours.mp4");
     const started = Date.now();
     const fps = fpsOf(info);
     const speaker = plan.speaker;
     const extraLayers = [
-      await plateLayer({ speaker, format: "short", start: timeline.plate!.start, end: timeline.plate!.end, fps, dir: path.join(OUT, "work-shorts2", "plate") }),
+      await plateLayer({ speaker, format: "short", start: timeline.plate!.start, end: timeline.plate!.end, fps, dir: path.join(scratch, "work", "plate") }),
       ...(await leakLayers("short", fps, jumpTimes(timeline.segments, [...timeline.brolls, ...timeline.titleCards], timeline.duration))),
     ];
     const { duration } = await renderFilm({
       raw: RAW, probe: info, analysis: audio, timeline, hospital: "kalyan", brolls,
-      settings: withDefaults(null), workDir: path.join(OUT, "work-shorts2"), out, extraLayers,
+      settings: withDefaults(null), workDir: path.join(scratch, "work"), out, extraLayers,
     });
     await writeFile(path.join(OUT, "shorts2-render.json"), JSON.stringify({ seconds: (Date.now() - started) / 1000, duration, timeline }, null, 1));
     const made = await probe(out);

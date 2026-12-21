@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Pause } from "@/lib/media/audio";
 import { parsePlan } from "@/lib/plan";
 import { readText } from "@/lib/plan/read-text";
-import { MIN_DOCTOR_SHOT, PLATE, PLATE_IN, PLATE_OUT, buildTimeline, coverShortDoctorShots, toOutput } from "@/lib/render/timeline";
+import { MIN_DOCTOR_SHOT, PLATE, PLATE_IN, PLATE_OUT, buildTimeline, coverShortDoctorShots, fillEnds, talkEnd, toOutput } from "@/lib/render/timeline";
 
 const plan = (text: string) => parsePlan(readText(text));
 /** Pauses given as [start, end] pairs. */
@@ -68,7 +68,8 @@ describe("neighbouring blocks", () => {
   it("never snap onto the same pause or collapse to nothing", () => {
     // One pause near both 0:57 and 0:59; the second block must keep its own time.
     const pauses = P([0, 0.5], [57.8, 58.1], [61.5, 62]);
-    const t = buildTimeline({ plan: plan("0:57-0:58\tTake Three Readings\n0:59-1:00\tBring Your Record"), pauses, duration: 62, format: "short", slidesWithMedia: [] });
+    // The whole recording is the video (without Start and End lines it would run from the first line to the last).
+    const t = buildTimeline({ plan: plan("Start - 0:00\n0:57-0:58\tTake Three Readings\n0:59-1:00\tBring Your Record\n1:02 - End"), pauses, duration: 62, format: "short", slidesWithMedia: [] });
     expect(t.panels.map((p) => p.text)).toEqual(["Take Three Readings", "Bring Your Record"]);
     for (const p of t.panels) expect(p.end - p.start).toBeGreaterThanOrEqual(0.3);
     expect(t.panels[1].start).toBeGreaterThan(t.panels[0].start);
@@ -296,5 +297,107 @@ describe("short doctor shots between b-rolls", () => {
       const next = t.brolls[i + 1];
       if (next) expect(next.start - b.end === 0 || next.start - b.end >= MIN_DOCTOR_SHOT).toBe(true);
     });
+  });
+});
+
+describe("lines of the planning document with no usable end", () => {
+  const block = (from: number, text: string, noEnd = false) => ({ from, to: noEnd ? null : from + 3, text, keywords: [], bullets: [], slides: [], titleCard: null, intro: false, ...(noEnd ? { noEnd } : {}) });
+  const base = { title: null, topic: null, speaker: { name: null, designation: null, regNo: null, organisation: null }, hospital: null, start: null, end: null, cuts: [], links: [], problems: [], warnings: [], mode: "table" as const };
+  const words = "so the bone graft is placed underneath the implant and then".split(" ").map((t, i) => ({ text: t, start: 28 + i * 0.4, end: 28.3 + i * 0.4 }));
+
+  it("without a transcript: runs to the next line's time (the last line to the end of the recording)", () => {
+    const p = fillEnds({ ...base, blocks: [block(20, "First"), block(29, "Bone Graft Is Placed Underneath", true), block(35, "Next"), block(50, "Last", true)] }, null, 60);
+    expect(p.blocks.map((b) => [b.from, b.to])).toEqual([[20, 23], [29, 35], [35, 38], [50, 60]]);
+  });
+
+  it("every type: from when its words start to when they finish being said", () => {
+    const p = fillEnds({ ...base, blocks: [block(29, "Bone Graft Is Placed Underneath", true), block(35, "Next")] }, words, 60);
+    // "bone" is said at 28.8, "underneath" ends at 30.7.
+    expect(p.blocks[0].from).toBeCloseTo(28.8, 3);
+    expect(p.blocks[0].to).toBeCloseTo(30.7, 3);
+  });
+
+  it("falls back to the next line when the words are not found", () => {
+    const p = fillEnds({ ...base, blocks: [block(29, "Something never said here", true), block(35, "Next")] }, words, 60);
+    expect(p.blocks.map((b) => [b.from, b.to])).toEqual([[29, 35], [35, 38]]);
+  });
+});
+
+describe("where the video starts and ends without Start and End lines", () => {
+  const P = (...x: [number, number][]) => x.map(([start, end]) => ({ start, end }));
+  it("Shorts: from the first line's time to the last line's end (0:00–0:58), the doctor talking on to 1:05", () => {
+    const doc = "0:00-0:03\tMaxillary Sinus Lift Procedure\n0:29\tBone Graft Is Placed Underneath\n0:51-0:58\tSinus Lift Followed By Implant Rehabilitation";
+    const t = buildTimeline({ plan: plan(doc), pauses: P([0, 0.3], [58.2, 58.6], [65, 66]), duration: 66, format: "short", slidesWithMedia: [] });
+    expect(t.segments.at(-1)!.to).toBeLessThan(59);
+    expect(t.segments.at(-1)!.to).toBeGreaterThan(58);
+  });
+  it("BG cut and long videos: from the first word said to the last", () => {
+    const words = "hello this is the talk".split(" ").map((w, i) => ({ text: w, start: 5 + i * 0.5, end: 5.4 + i * 0.5 }));
+    const t = buildTimeline({ plan: plan("0:00-0:10\tHello"), pauses: P([0, 1], [7.5, 8], [20, 21]), duration: 21, format: "short", slidesWithMedia: [], words, endsFromWords: true, tidy: false });
+    expect(t.segments[0].from).toBeGreaterThan(4);
+    expect(t.segments.at(-1)!.to).toBeLessThan(8.5);
+  });
+});
+
+describe("a Short whose last line gives only its start (Eagle syndrome)", () => {
+  const doc = [
+    "Timestamp\tOST in English\tSuggested B-roll",
+    "00:00\tWhat Is Eagle Syndrome?",
+    "00:05\tFeeling Something Stuck in Your Throat?\tslide 1",
+    "00:17\tThe Styloid Process Is a Bone Beneath the Ear\tslide 2",
+    "00:21\tAn Elongated Styloid Process Can Cause Problems",
+    "00:27\tNerve Compression Can Cause Pain\tslide 3",
+    "00:33\tEagle Syndrome Can Be Treated\tslide 4",
+    "00:40\tSurgery Can Shorten the Elongated Bone\tslide 5",
+  ].join("\n");
+  /** Sentences said one after another from `at`, 0.35 s a word, 0.5 s between sentences. */
+  const say = (at: number, ...sentences: string[]) => {
+    const out: { text: string; start: number; end: number }[] = [];
+    let t = at;
+    for (const s of sentences) {
+      for (const w of s.split(" ")) {
+        out.push({ text: w, start: t, end: t + 0.3 });
+        t += 0.35;
+      }
+      t += 0.5;
+    }
+    return out;
+  };
+  const talk = say(0.3, "Today we will talk about Eagle syndrome.") // up to the last line, kept short here
+    .concat(say(40, "Surgery can shorten the elongated bone.", "The styloid process is trimmed through the mouth or the neck.", "Most patients recover within two weeks and the pain in the throat goes away."));
+  const p = plan(doc);
+
+  it("keeps the doctor's last point to its end, not 0:40", () => {
+    const words = talk.concat(say(talk.at(-1)!.end + 3, "Is that okay?", "Should I do it again?"));
+    const end = talkEnd(p, words, 40);
+    expect(end).toBeCloseTo(talk.at(-1)!.end, 3);
+  });
+
+  it("stops before a second take of the script", () => {
+    // The second take says the opening again.
+    const words = talk.concat(say(talk.at(-1)!.end + 1.5, "Today we will talk about Eagle syndrome.", "Eagle syndrome is a rare condition."));
+    expect(talkEnd(p, words, 40)).toBeCloseTo(talk.at(-1)!.end, 3);
+  });
+
+  it("the film runs past 0:40 to the end of that talk", () => {
+    const words = talk.concat(say(talk.at(-1)!.end + 3, "Is that okay?", "Should I do it again?"));
+    const last = words.at(-1)!.end;
+    const pauses = [{ start: 0, end: 0.25 }, { start: talk.at(-1)!.end + 0.05, end: talk.at(-1)!.end + 2.9 }, { start: last + 0.1, end: last + 2 }];
+    const t = buildTimeline({ plan: p, pauses, duration: last + 2, format: "short", slidesWithMedia: [], words, tidy: false });
+    expect(t.segments.at(-1)!.to).toBeGreaterThan(talk.at(-1)!.end - 0.1);
+    expect(t.segments.at(-1)!.to).toBeLessThan(talk.at(-1)!.end + 2.9);
+  });
+});
+
+describe("the name plate and other text", () => {
+  const block = (from: number, to: number, text: string, titleCard: string | null = null) => ({ from, to, text, keywords: [], bullets: [], slides: [], titleCard, intro: false });
+  const p = { ...plan(""), blocks: [block(0, 10, "The doctor says hello."), block(10, 16, "", "What is it?"), block(16, 30, "It is a common illness.")] };
+  it("a title card or subtitle never shares the screen with a plate placed by hand", () => {
+    for (const plateAt of [{ from: 8, to: 14 }, { from: 11, to: 17 }, { from: 12.5, to: 19 }, { from: 9, to: 18 }]) {
+      const t = buildTimeline({ plan: p, format: "long", pauses: [], duration: 40, slidesWithMedia: [], plateAt });
+      expect(t.titleCards.length + t.panels.length).toBeGreaterThan(0);
+      for (const x of [...t.titleCards, ...t.panels]) expect(x.end <= t.plate!.start || x.start >= t.plate!.end).toBe(true);
+      if (!t.titleCards.length) expect(t.warnings.join()).toMatch(/title card/);
+    }
   });
 });

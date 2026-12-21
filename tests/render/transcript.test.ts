@@ -68,9 +68,17 @@ describe("panels lined up with the spoken words", () => {
     expect(said(aligned)).toBeLessThanOrEqual(toOutput(aligned.segments, 6.2) + 0.01);
   });
 
-  it("leaves Shorts headings where they were planned", () => {
+  it("moves a Shorts heading to where its point is made, at most 2.5 s earlier (2026-12-11)", () => {
     const p = parsePlan(readText("0:01-0:05\tFirst point\n0:07-0:10\tBlood Pressure Reading"));
     const base = { plan: p, pauses, duration: 14, format: "short" as const, slidesWithMedia: [], plateAt: { from: 10.3, to: 14 } };
-    expect(buildTimeline({ ...base, words: w }).panels).toEqual(buildTimeline(base).panels);
+    const at = (t: ReturnType<typeof buildTimeline>) => t.panels.find((x) => x.text.startsWith("Blood"))!.start;
+    const aligned = buildTimeline({ ...base, words: w });
+    // "Blood pressure" is said from 6.2 s (after the breath at 5.9), planned at 0:07: it starts in that breath.
+    expect(at(aligned)).toBeGreaterThanOrEqual(toOutput(aligned.segments, 5.9) - 0.01);
+    expect(at(aligned)).toBeLessThanOrEqual(toOutput(aligned.segments, 6.2) + 0.01);
+    // At its planned time it would sit under the name plate and be left out; where its point is made, it shows.
+    expect(buildTimeline(base).panels.some((x) => x.text.startsWith("Blood"))).toBe(false);
+    // Switched off: where it was planned.
+    expect(buildTimeline({ ...base, words: w, alignHeadings: false }).panels).toEqual(buildTimeline(base).panels);
   });
 });

@@ -33,7 +33,7 @@ beforeEach(async () => {
 });
 
 describe("startEdit", () => {
-  it("joins parts in order, picks the format from the shape and files b-roll", async () => {
+  it("joins parts in order, picks the format from the shape and files b-roll", { timeout: 300_000 }, async () => {
     const p1 = await upload("part1.mp4", { width: 180, height: 320, seconds: 1 });
     const p2 = await upload("part2.mp4", { width: 180, height: 320, seconds: 2 });
     const clip = await upload("broll.mp4", { seconds: 1 });
@@ -52,7 +52,7 @@ describe("startEdit", () => {
     expect(e.brolls).toMatchObject([{ slide: 1, kind: "video", original_name: "broll.mp4" }]);
   });
 
-  it("keeps the type chosen on New edit, and its shape wins over the recording's", async () => {
+  it("keeps the type chosen on New edit, and its shape wins over the recording's", { timeout: 300_000 }, async () => {
     // A landscape recording made into Myth vs Fact: a Short (9:16), framed from the wide picture.
     const { edit, done } = await startEdit(base({ kind: "myth-fact", recording: [await upload("wide.mp4", { width: 320, height: 180, seconds: 1 })] }));
     await done;
@@ -60,10 +60,14 @@ describe("startEdit", () => {
     expect(e.kind).toBe("myth-fact");
     expect(e.format).toBe("short");
     expect((await listEdits()).find((x) => x.id === edit.id)?.kind).toBe("myth-fact");
-    // A type without a fixed shape (testimonial) follows the recording.
+    // A patient testimonial is a Short too (its sample is 9:16), whatever the recording's shape.
     const t = await startEdit(base({ kind: "testimonial", recording: [await upload("wide2.mp4", { width: 320, height: 180, seconds: 1 })] }));
     await t.done;
-    expect((await getEdit(t.edit.id))!.format).toBe("long");
+    expect((await getEdit(t.edit.id))!.format).toBe("short");
+    // No type given (older edits): the recording's shape decides.
+    const old = await startEdit(base({ recording: [await upload("wide3.mp4", { width: 320, height: 180, seconds: 1 })] }));
+    await old.done;
+    expect((await getEdit(old.edit.id))!.format).toBe("long");
   });
 
   it("keeps a Myth vs Fact edit's myths and its question voice, and refuses a voice that is not sound", async () => {

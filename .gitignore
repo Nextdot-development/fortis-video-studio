@@ -12,6 +12,10 @@
 
 # testing
 /coverage
+/tests/
+
+# database migrations
+/migrations/
 
 # next.js
 /.next/
@@ -50,6 +54,14 @@ next-env.d.ts
 # whisper.cpp program and model (downloaded locally)
 /tools/whisper/
 /tools/rvm/
+/tools/face/
+/tools/align/
 
 # DeepFilterNet noise removal program (downloaded locally)
 /tools/deepfilter/
+
+# Voice recognition model (downloaded locally)
+/tools/speaker/
+
+# Marathi speech model (downloaded locally)
+/tools/omni/

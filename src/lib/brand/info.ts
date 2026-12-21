@@ -2,8 +2,9 @@ import path from "node:path";
 import { FONT_ROLES, fontFor, type FontRole } from "@/lib/render/fonts";
 import { LONG_SUBTITLE, SHORT_TEXT, TITLE_CARD } from "@/lib/render/layouts";
 import { GEOM } from "@/lib/render/plate";
-import { HOSPITALS } from "./hospitals";
+import { refreshHospitals } from "./hospitals-store";
 import { manifest } from "./assets";
+import { brandFonts, brandSlots, hospitalUse } from "./manage";
 
 const ROLE_LABELS: Record<FontRole, string> = {
   shortText: "Shorts on-screen text",
@@ -19,12 +20,17 @@ const ROLE_LABELS: Record<FontRole, string> = {
   mythCaption: "Myth vs Fact: subtitles",
   bgCutWord: "BG cut: word being said",
   bgCutText: "BG cut: caption words",
-  bgCutName: "BG cut: name strip",
-  bgCutDetails: "BG cut: name strip details",
+  testimonialText: "Patient testimonial: subtitles",
+  doctorStoryPart: "Testimonial told by the doctor: “Stay tuned for Part 2”",
+  testimonialLongText: "Long patient testimonial: subtitles",
+  testimonialLongCard: "Long patient testimonial: patient's card",
+  storyLongTitle: "Long testimonial told by the doctor: title",
+  guardText: "Guard of Honour: lines of tribute",
 };
 
 export async function brandInfo() {
   const m = await manifest();
+  const HOSPITALS = refreshHospitals();
   const fonts = (Object.keys(FONT_ROLES) as FontRole[]).map((role) => {
     const wanted = FONT_ROLES[role][0];
     try {
@@ -36,8 +42,16 @@ export async function brandInfo() {
     }
   });
   return {
-    hospitals: HOSPITALS.map((h) => ({ id: h.id, name: h.name, ...(m.hospitals[h.id] ?? null) })),
+    hospitals: HOSPITALS.map((h) => ({ ...h, ...(m.hospitals[h.id] ?? null) })),
+    /** Edits that use each hospital (a hospital in use cannot be removed). */
+    hospitalUse: await hospitalUse(),
+    /** Every single brand file: a hospital's logo and end screens, templates, the transition sound … */
+    slots: await brandSlots(),
+    /** Fonts added on the Brand page. */
+    fontFiles: await brandFonts(),
     music: m.music,
+    /** The tracks a film can use (the Sound tab offers these): background music, and those BG cut, Myth vs Fact and Guard of Honour have of their own. */
+    musicChoices: [m.backgroundMusic, m.bgcutMusic, m.mythMusic, m.guardMusic].filter((t): t is NonNullable<typeof t> => !!t),
     titleTemplate: m.titleTemplate,
     plateHexagon: m.plateHexagon,
     fonts,

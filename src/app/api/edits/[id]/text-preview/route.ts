@@ -26,7 +26,7 @@ export async function GET(req: Request, ctx: RouteContext<"/api/edits/[id]/text-
 
   const layers =
     edit.format === "short"
-      ? [gradientRaster(W, H), ...(text ? [shortTextRaster(text, size, keywords)] : [])]
+      ? [gradientRaster(W, H), ...(text ? [shortTextRaster(text, size, keywords, (edit.settings as { textColours?: string } | null)?.textColours === "keywords" ? "keywords" : "lines")] : [])]
       : text
         ? [subtitleRaster(subtitlePages(text, size)[0] ?? [], keywords, size)]
         : [];

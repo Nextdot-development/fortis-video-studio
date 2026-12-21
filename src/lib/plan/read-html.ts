@@ -5,7 +5,7 @@ const ENTITIES: Record<string, string> = {
   lsquo: "‘", rsquo: "’", ldquo: "“", rdquo: "”", bull: "•", middot: "·",
 };
 
-function decode(s: string): string {
+export function decode(s: string): string {
   return s.replace(/&(#x?[0-9a-f]+|[a-z]+);/gi, (all, e: string) => {
     if (e[0] === "#") return String.fromCodePoint(e[1].toLowerCase() === "x" ? parseInt(e.slice(2), 16) : Number(e.slice(1)));
     return ENTITIES[e.toLowerCase()] ?? all;

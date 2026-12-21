@@ -1,8 +1,9 @@
 import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
 import { readPlan } from "@/lib/plan";
-import { driveId, googleDownloadUrl } from "@/lib/plan/google";
+import { driveId, googleDownloadUrl, googleSheet } from "@/lib/plan/google";
 import { readHtml } from "@/lib/plan/read-html";
+import { readXlsx, shownNumber } from "@/lib/plan/read-xlsx";
 
 const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
 const p = (...runs: [string, boolean?][]) =>
@@ -58,6 +59,69 @@ describe("HTML (Google Docs export)", () => {
   });
 });
 
+/** A workbook as Google Sheets exports it. Style 1 is bold, style 2 a time of day. */
+function xlsx(sheets: { rows: string; links?: [string, string][]; hidden?: boolean }[], strings: string[] = []) {
+  const zip = new JSZip();
+  zip.file("xl/workbook.xml", `<workbook><sheets>${sheets.map((s, i) => `<sheet state="${s.hidden ? "hidden" : "visible"}" name="T${i}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join("")}</sheets></workbook>`);
+  zip.file("xl/_rels/workbook.xml.rels", `<Relationships>${sheets.map((_, i) => `<Relationship Id="rId${i + 1}" Target="worksheets/sheet${i + 1}.xml"/>`).join("")}</Relationships>`);
+  zip.file("xl/sharedStrings.xml", `<sst>${strings.map((s) => `<si>${s}</si>`).join("")}</sst>`);
+  zip.file("xl/styles.xml", `<styleSheet><fonts count="2"><font/><font><b/></font></fonts><cellXfs><xf fontId="0" numFmtId="0"/><xf fontId="1" numFmtId="0"><alignment/></xf><xf fontId="0" numFmtId="20"/></cellXfs></styleSheet>`);
+  sheets.forEach((s, i) => {
+    zip.file(`xl/worksheets/sheet${i + 1}.xml`, `<worksheet><cols><col min="1"/></cols><sheetData>${s.rows}</sheetData><hyperlinks>${(s.links ?? []).map(([ref], k) => `<hyperlink r:id="rId${k + 1}" ref="${ref}"/>`).join("")}</hyperlinks></worksheet>`);
+    zip.file(`xl/worksheets/_rels/sheet${i + 1}.xml.rels`, `<Relationships>${(s.links ?? []).map(([, url], k) => `<Relationship Id="rId${k + 1}" Target="${url}" TargetMode="External"/>`).join("")}</Relationships>`);
+  });
+  return zip;
+}
+const s = (ref: string, text: string, style = 0) => `<c r="${ref}" s="${style}" t="inlineStr"><is><t>${text}</t></is></c>`;
+
+describe("Google Sheets and Excel", () => {
+  it("reads a planning sheet: bold words, links, slides, cuts, times in any column and the doctor", async () => {
+    const zip = xlsx(
+      [
+        {
+          rows:
+            `<row r="1">${s("A1", "Sr No", 1)}${s("B1", "Timestamp", 1)}${s("C1", "OST", 1)}${s("D1", "B-roll", 1)}${s("E1", "Raw file")}</row>` +
+            `<row r="2"><c r="A2"><v>1</v></c>${s("B2", "0:04 – 0:05")}<c r="C2" t="s"><v>0</v></c><c r="D2" s="1"/></row>` +
+            `<row r="3"><c r="A3"><v>2</v></c>${s("B3", "0:06 - 0:08")}${s("C3", "Cut this part")}</row>` +
+            `<row r="4"><c r="A4"><v>3</v></c><c r="B4" s="2"><v>0.00625</v></c>${s("C4", "Salt &amp; Pressure")}${s("D4", "Slide 1")}</row>` +
+            `<row r="5"/><row r="6">${s("A6", "Dr Vivek Mahajan\nConsultant - Cardiology\nFortis Hospital, Kalyan")}</row>`,
+          links: [["E1", "https://drive.google.com/file/d/RAW/view"], ["D4", "https://drive.google.com/file/d/PIC/view"]],
+        },
+      ],
+      [`<r><t xml:space="preserve">What Is </t></r><r><rPr><b/></rPr><t>White Coat</t></r><r><rPr><sz val="10"/></rPr><t xml:space="preserve"> Hypertension?</t></r>`],
+    );
+    const plan = await readPlan({ file: await zip.generateAsync({ type: "uint8array" }), name: "plan.xlsx" });
+    expect(plan.blocks.map((b) => [b.from, b.to, b.text, b.keywords, b.slides.map((x) => x.number)])).toEqual([
+      [4, 5, "What Is White Coat Hypertension?", ["White Coat"], []],
+      [9, null, "Salt & Pressure", [], [1]],
+    ]);
+    expect(plan.title).toBeNull();
+    expect(plan.cuts).toEqual([{ from: 6, to: 8 }]);
+    expect(plan.speaker).toMatchObject({ name: "Dr Vivek Mahajan", designation: "Consultant - Cardiology", organisation: "Fortis Hospital, Kalyan" });
+    expect(plan.links.map((l) => [l.kind, l.url])).toEqual([["raw", "https://drive.google.com/file/d/RAW/view"], ["broll", "https://drive.google.com/file/d/PIC/view"]]);
+    expect(plan.problems).toEqual([]);
+  });
+
+  it("reads the tab the link points to, else the first one shown", async () => {
+    const zip = xlsx([
+      { rows: `<row r="1">${s("A1", "Hidden")}</row>`, hidden: true },
+      { rows: `<row r="1">${s("A1", "0:01-0:03")}${s("B1", "First video")}</row>` },
+      { rows: `<row r="1">${s("A1", "0:01-0:03")}${s("B1", "Second video")}</row>` },
+    ]);
+    const text = async (wanted: string | null) => (await readXlsx(zip, async () => wanted)).lines[0].cells[1][0].text;
+    expect(await text(null)).toBe("First video");
+    expect(await text("0:01-0:03,Second video")).toBe("Second video");
+  });
+
+  it("writes times back as they were typed", () => {
+    expect(shownNumber(5 / 1440, "h:mm")).toBe("0:05");
+    expect(shownNumber(65 / 1440, "h:mm am/pm")).toBe("1:05");
+    expect(shownNumber(65 / 86400, "mm:ss")).toBe("1:05");
+    expect(shownNumber(12, "")).toBe("12");
+    expect(shownNumber(12, "#,##0")).toBe("12");
+  });
+});
+
 describe("pasted text", () => {
   it("parses directly", async () => {
     const plan = await readPlan({ text: "0:01-0:03\tHello There\nDr A B\nFortis Hospital, Mulund" });
@@ -78,6 +142,15 @@ describe("Google links", () => {
     expect(googleDownloadUrl("https://example.com/doc")).toBeNull();
   });
 
+  it("turns Google Sheets links into the tab they point to", () => {
+    const d = "https://docs.google.com/spreadsheets/d";
+    expect(googleDownloadUrl(`${d}/S_1-x/edit?usp=sharing`)).toBe(`${d}/S_1-x/export?format=xlsx`);
+    expect(googleDownloadUrl(`${d}/S_1-x/edit?gid=0#gid=42`)).toBe(`${d}/S_1-x/export?format=xlsx&gid=42`);
+    expect(googleDownloadUrl("https://docs.google.com/spreadsheets/u/1/d/S1/edit?gid=7")).toBe(`${d}/S1/export?format=xlsx&gid=7`);
+    expect(googleDownloadUrl(`${d}/e/2PACX-a/pubhtml?gid=3&single=true`)).toBe(`${d}/e/2PACX-a/pub?output=xlsx&gid=3`);
+    expect(googleSheet("https://example.com/spreadsheets/d/S1/edit")).toBeNull();
+  });
+
   it("finds Drive file and folder ids", () => {
     expect(driveId("https://drive.google.com/drive/folders/1GYk-LN?usp=drive_link")).toEqual({ id: "1GYk-LN", folder: true });
     expect(driveId("https://drive.google.com/file/d/17zf/view")).toEqual({ id: "17zf", folder: false });
@@ -85,6 +158,6 @@ describe("Google links", () => {
   });
 
   it("rejects links that are not Google", async () => {
-    await expect(readPlan({ url: "https://example.com/x" })).rejects.toThrow("Not a Google Docs or Google Drive link.");
+    await expect(readPlan({ url: "https://example.com/x" })).rejects.toThrow("Not a Google Docs, Google Sheets or Google Drive link.");
   });
 });

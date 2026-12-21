@@ -6,6 +6,7 @@ import { FFMPEG, ffmpeg } from "@/lib/media/ffmpeg";
 import { probe } from "@/lib/media/probe";
 import type { Format } from "@/lib/render/timeline";
 import { STORAGE_DIR } from "@/lib/storage";
+import { hospitalName } from "./hospitals";
 
 export const BRAND_DIR = path.resolve(/* turbopackIgnore: true */ process.env.BRAND_DIR ?? path.join(STORAGE_DIR, "brand"));
 
@@ -14,10 +15,26 @@ export type Manifest = {
   titleTemplate: { video: string; window: string; box: [number, number, number, number] } | null;
   plateHexagon: { file: string; origin: [number, number] } | null;
   music: { file: string; name: string; duration: number }[];
+  /**
+   * The background music of every film except the types with their own (bgcutMusic, mythMusic, guardMusic;
+   * films use only these). Without it, the shortest track of `music` that covers the film.
+   */
+  backgroundMusic?: { file: string; name: string; duration: number } | null;
+  /** BG cut's own background music (fortis_assests/bgcut_bgmusic.mpeg); BG cut films use it unless a track is chosen. */
+  bgcutMusic?: { file: string; name: string; duration: number } | null;
+  /**
+   * Myth vs Fact's own background music: its sample's track (scripts/import-myth.mjs), used unless a track is chosen.
+   * `start`: the second of the track the film opens on (the sample starts 10.14 s in).
+   */
+  mythMusic?: { file: string; name: string; duration: number; start?: number } | null;
+  /** Guard of Honour's own music (scripts/import-guard.mjs); without it the film is silent, never the upbeat house track. */
+  guardMusic?: { file: string; name: string; duration: number } | null;
   /** Whoosh played at doctor ↔ b-roll cuts; `peak` is the second it is loudest, placed on the cut. */
   transitionSound?: { file: string; duration: number; peak: number } | null;
   /** Myth vs Fact artwork (scripts/import-myth.mjs). */
   myth?: { background: string; title: string; marksTop: string; marksBottom: string } | null;
+  /** Patient testimonial end cards (#VoicesOfRecovery), for the hospitals that have one (scripts/import-testimonial.mjs). */
+  testimonialEnd?: Record<string, { short?: string; long?: string }> | null;
 };
 
 export async function manifest(): Promise<Manifest> {
@@ -28,22 +45,15 @@ export async function manifest(): Promise<Manifest> {
 
 export const brandFile = (rel: string) => path.join(BRAND_DIR, rel);
 
-/** Corner logo boxes measured from the samples: white box, and the area the logo's ink is fitted into. */
+/**
+ * Corner logo boxes: the white box, and the area the logo's ink is fitted into. Every type of Short uses the same one (the
+ * user's rule, 2026-12-17; BG cut and the testimonials had boxes of their own from their samples), and so does every type of
+ * long video, whatever the hospital: the size of the channel's Kalyan and Mulund films (S.L. Raheja had 512 × 178).
+ */
 export const LOGO_BOX: Record<Format, { x: number; y: number; w: number; h: number; ink: [number, number, number, number] }> = {
   short: { x: 630, y: 0, w: 450, h: 122, ink: [7, 12, 403, 117] },
-  long: { x: 1408, y: 0, w: 512, h: 178, ink: [26, 9, 496, 165] },
+  long: { x: 1472, y: 0, w: 448, h: 140, ink: [22, 10, 426, 130] },
 };
-
-type Box = (typeof LOGO_BOX)[Format];
-/**
- * Long videos with the wide Fortis | IHH Healthcare logo: the channel's Kalyan and Mulund films show it in a box
- * about 400–455 × 125–140 px; the S.L. Raheja sample's 512 × 178 box looked too big for it.
- */
-const LONG_FORTIS_BOX: Box = { x: 1472, y: 0, w: 448, h: 140, ink: [22, 10, 426, 130] };
-
-export function logoBoxFor(hospital: string, format: Format): Box {
-  return format === "long" && hospital !== "raheja" ? LONG_FORTIS_BOX : LOGO_BOX[format];
-}
 
 /** Bounding box of the non-white, non-transparent pixels of an image. */
 async function inkBox(file: string): Promise<[number, number, number, number]> {
@@ -75,8 +85,8 @@ async function inkBox(file: string): Promise<[number, number, number, number]> {
 export async function logoBox(hospital: string, format: Format): Promise<{ file: string; x: number; y: number }> {
   const m = await manifest();
   const h = m.hospitals[hospital];
-  if (!h) throw new Error(`No brand files for hospital “${hospital}”.`);
-  const box = logoBoxFor(hospital, format);
+  if (!h?.logo) throw new Error(`${hospitalName(hospital)} has no logo yet: add it on the Brand page.`);
+  const box = LOGO_BOX[format];
   const cacheDir = path.join(BRAND_DIR, "cache");
   const out = path.join(cacheDir, `logo-${hospital}-${format}-${box.w}x${box.h}.png`);
   if (!existsSync(out)) {
@@ -100,15 +110,22 @@ export async function logoBox(hospital: string, format: Format): Promise<{ file:
 
 export async function endScreen(hospital: string, format: Format): Promise<string> {
   const h = (await manifest()).hospitals[hospital];
-  if (!h) throw new Error(`No end screen for hospital “${hospital}”.`);
-  return brandFile(format === "short" ? h.endShort : h.endLong);
+  const rel = format === "short" ? h?.endShort : h?.endLong;
+  if (!rel) throw new Error(`${hospitalName(hospital)} has no ${format === "short" ? "Shorts" : "long"} end screen yet: add it on the Brand page.`);
+  return brandFile(rel);
 }
 
-/** Default music: the shortest track that still covers the film, else the longest. */
+/**
+ * The film's music: the one chosen in the Sound tab if it is one the films use (background music, BG cut's, Myth
+ * vs Fact's), else the background music. Only without background music (an older brand folder): the shortest track
+ * that still covers the film, else the longest.
+ */
 export async function pickMusic(seconds: number, requested?: string | null) {
-  const { music } = await manifest();
-  const chosen = requested ? music.find((t) => t.file === requested || t.name === requested) : undefined;
+  const { music, backgroundMusic, bgcutMusic, mythMusic, guardMusic } = await manifest();
+  const allowed = [backgroundMusic, bgcutMusic, mythMusic, guardMusic].filter((t): t is NonNullable<typeof t> => !!t);
+  const chosen = requested ? allowed.find((t) => t.file === requested || t.name === requested) : undefined;
   if (chosen) return chosen;
+  if (backgroundMusic) return backgroundMusic;
   const sorted = [...music].sort((a, b) => a.duration - b.duration);
   return sorted.find((t) => t.duration >= seconds) ?? sorted.at(-1) ?? null;
 }

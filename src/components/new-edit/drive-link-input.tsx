@@ -26,16 +26,23 @@ export function DriveLinkInput({ drive, label = "Google Drive link", compact, on
           void drive.check(drive.url);
         }}
       >
-        <Field label={label} htmlFor={id} error={drive.error} hint={compact ? undefined : "Anyone with the link must be able to view it."}>
+        <Field label={label} htmlFor={id} error={drive.error}>
           <div className="flex gap-2">
-            <Input id={id} value={drive.url} onChange={(e) => drive.setUrl(e.target.value)} placeholder="https://drive.google.com/…" aria-invalid={!!drive.error} />
-            <Button type="submit" variant="outline" disabled={!drive.url.trim() || drive.checking}>
-              {drive.checking && <Loader2 className="animate-spin" />} Check link
-            </Button>
+            <Input
+              id={id}
+              value={drive.url}
+              onChange={(e) => drive.setUrl(e.target.value)}
+              // Checked by itself; leaving the box checks a link that does not look like Drive's (to say why).
+              onBlur={() => drive.url.trim() && !drive.files && !drive.checking && !drive.error && void drive.check(drive.url)}
+              placeholder="https://drive.google.com/…"
+              aria-invalid={!!drive.error}
+            />
+            {drive.checking && <Loader2 className="size-4 shrink-0 animate-spin self-center text-muted-foreground" aria-label="Checking the link" />}
           </div>
         </Field>
       </form>
-      {drive.files && (
+      {drive.offline && <p className="text-13 text-muted-foreground">No internet now: the link is kept, and its files download by themselves once the computer is back online.</p>}
+      {drive.files && !drive.offline && (
         <div className="text-13">
           <p className="flex items-center gap-1.5 text-[#15803d]">
             <CircleCheck className="size-3.5" />

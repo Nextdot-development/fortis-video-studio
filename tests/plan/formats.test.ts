@@ -116,10 +116,11 @@ describe("problems and warnings", () => {
     expect(p.problems).toEqual([{ text: "Random stray words", reason: "Extra line after the speaker details" }]);
   });
 
-  it("rejects backwards times", () => {
-    const p = plan("0:20 - 0:10\tBackwards");
-    expect(p.blocks).toEqual([]);
-    expect(p.problems[0].reason).toBe("End time is not after start time");
+  it("keeps a line whose end is not after its start, with no end, and says how it is timed", () => {
+    const p = plan("0:20 - 0:10\tBackwards\n0:29 - 0:29\tBone Graft Is Placed Underneath");
+    expect(p.blocks.map((b) => [b.from, b.to, b.noEnd])).toEqual([[20, null, true], [29, null, true]]);
+    expect(p.problems).toEqual([]);
+    expect(p.warnings[0]).toMatchObject({ text: "0:20–0:10 Backwards", reason: "End time is not after start time" });
   });
 
   it("warns about overlaps, never about length or how many blocks and bullets", () => {
@@ -188,5 +189,125 @@ describe("hospital", () => {
 
   it("is found anywhere in the document when the hospital line does not name it", () => {
     expect(parsePlan(readText("Sleep tips for Fortis Hospital, Mulund\n0:01-0:04\tFirst point")).hospital).toBe("mulund");
+  });
+});
+
+describe("“Pointers” and “B-roll n” (the epilepsy Short)", () => {
+  it("reads Pointers as the on-screen text heading, and B-roll n after the text as its slide", () => {
+    const p = plan(
+      [
+        "Timestamp\tPointers",
+        "0:00-0:10\tEpilepsy Is More Than Just Seizures",
+        "0:10-0:17\tAffects Mood, Memory & Behaviour B-roll 1",
+        "0:17-0:21\tEpilepsy Does Not End With a Seizure B-roll 2",
+        "0:21-0:22\tAwareness & Support Are Important b-roll 3",
+      ].join("\n"),
+    );
+    expect(p.problems).toEqual([]);
+    expect(p.blocks.map((b) => [b.text, b.slides.map((s) => s.number)])).toEqual([
+      ["Epilepsy Is More Than Just Seizures", []],
+      ["Affects Mood, Memory & Behaviour", [1]],
+      ["Epilepsy Does Not End With a Seizure", [2]],
+      ["Awareness & Support Are Important", [3]],
+    ]);
+  });
+
+  it("reads B-roll n in its own column, and B-roll 1, 2 as two slides", () => {
+    const p = plan("0:10-0:17\tAffects Mood, Memory & Behaviour\tB-roll 1\n0:17-0:21\tTwo Clips Here\tB-roll 2, 3");
+    expect(p.blocks.map((b) => b.slides.map((s) => s.number))).toEqual([[1], [2, 3]]);
+    expect(p.blocks[1].text).toBe("Two Clips Here");
+  });
+
+  it("leaves text that only mentions b-roll in the middle alone", () => {
+    const p = plan("0:10-0:17\tWhy B-roll 2 Matters For Patients");
+    expect(p.blocks[0].text).toBe("Why B-roll 2 Matters For Patients");
+  });
+});
+
+describe("the raw recording's link, whatever the links are called", () => {
+  const doc = (links: [string, string][]) => parsePlan({ ...readText("0:00-0:05\tFirst"), links: links.map(([label, url]) => ({ label, url })) });
+  const RAW_FILE = "https://drive.google.com/file/d/1abcRAW/view";
+  const FOLDER_A = "https://drive.google.com/drive/folders/1folderA";
+  const FOLDER_B = "https://drive.google.com/drive/folders/1folderB";
+
+  it("a link labelled raw or b-roll keeps that meaning", () => {
+    expect(doc([["Broll", FOLDER_A], ["Raw Files", FOLDER_B]]).links.map((l) => l.kind)).toEqual(["broll", "raw"]);
+  });
+  it("two unlabelled links: the single file is the raw recording, the folder the b-roll", () => {
+    expect(doc([["Drive link", FOLDER_A], ["Video", RAW_FILE]]).links.map((l) => l.kind)).toEqual(["broll", "raw"]);
+  });
+  it("two unlabelled folders: the first is the raw recording", () => {
+    expect(doc([["Link 1", FOLDER_A], ["Link 2", FOLDER_B]]).links.map((l) => l.kind)).toEqual(["raw", "broll"]);
+  });
+  it("b-roll labelled, the other link unlabelled: that one is the raw recording", () => {
+    expect(doc([["B-roll", FOLDER_A], ["Shoot", FOLDER_B]]).links.map((l) => l.kind)).toEqual(["broll", "raw"]);
+  });
+  it("a Google Docs link is not taken for a recording", () => {
+    expect(doc([["Script", "https://docs.google.com/document/d/1x/edit"], ["Files", RAW_FILE]]).links.map((l) => l.kind)).toEqual(["other", "raw"]);
+  });
+});
+
+describe("the doctor's details at the end of the table (liver transplant Short)", () => {
+  const doc =
+    "0:00-0:05\tLiver Transplant Basics\tDr Frame\n0:05-0:09\tWho Can Donate\tSlide 1\n2:09–2:14\tAlways Follow Qualified Medical Supervision\tSlide 11\n\t\tDr Aditya Nanavati\n\t\tDirector- Multi-organ Transplant & Hepato-biliary Surgery\n\t\tFortis Hospital , Mulund\n\t\tRegistration No. 2010041036";
+  it("“Dr Frame” is a direction, not the doctor; the details block is read whole", () => {
+    const p = plan(doc);
+    expect(p.speaker).toEqual({ name: "Dr Aditya Nanavati", designation: "Director- Multi-organ Transplant & Hepato-biliary Surgery", regNo: "2010041036", organisation: "Fortis Hospital, Mulund" });
+    expect(p.hospital).toBe("mulund");
+    expect(p.blocks.at(-1)!.text).toBe("Always Follow Qualified Medical Supervision");
+    expect(p.blocks[0].text).toBe("Liver Transplant Basics");
+  });
+  it("a “Dr …” line with no details before the real block gives way to it", () => {
+    const p = plan("0:00-0:05\tIntro text\nDr Somebody\n0:05-0:09\tMore\n\t\tDr Aditya Nanavati\n\t\tDirector- Surgery\n\t\tFortis Hospital, Mulund");
+    expect(p.speaker.name).toBe("Dr Aditya Nanavati");
+  });
+});
+
+describe("a sheet with times alone in their cells (Eagle syndrome Short)", () => {
+  const doc = "Raw file\nTimestamp\tOST in English\tSuggested B-roll\n00:00\tWhat Is Eagle Syndrome?\n00:05\tFeeling Something Stuck in Your Throat?\tslide 1\n00:17\tThe Styloid Process Is a Bone Beneath the Ear\tslide 2\n00:40\tSurgery Can Shorten the Elongated Bone\tslide 5\n\nDr Shrekha Padmakshan\nAssociate Consultant- ENT\nReg. No.: 2022087447\nFortis Hospital, Kalyan";
+  it("reads each line from its time cell, the headings, and the doctor (designation not taken for the hospital)", () => {
+    const p = plan(doc);
+    expect(p.problems).toEqual([]);
+    expect(p.title).toBeNull();
+    expect(p.blocks.map((b) => [b.from, b.to, b.text, b.slides.map((s) => s.number)])).toEqual([
+      [0, null, "What Is Eagle Syndrome?", []],
+      [5, null, "Feeling Something Stuck in Your Throat?", [1]],
+      [17, null, "The Styloid Process Is a Bone Beneath the Ear", [2]],
+      [40, null, "Surgery Can Shorten the Elongated Bone", [5]],
+    ]);
+    expect(p.speaker).toEqual({ name: "Dr Shrekha Padmakshan", designation: "Associate Consultant- ENT", regNo: "2022087447", organisation: "Fortis Hospital, Kalyan" });
+    expect(p.hospital).toBe("kalyan");
+  });
+});
+
+describe("“Centre OST:” on its own line (2026-12-14)", () => {
+  it("makes the lines after it the title card, not on-screen text", () => {
+    const plan = parsePlan(readText("0:09-0:13 Slide 1\nCentre OST:\nBreast Cancer Awareness: Risk Factors, Early Detection & Treatment\n0:14-0:18\nBreast cancer is the most common cancer among women."));
+    expect(plan.blocks[0]).toMatchObject({ from: 9, to: 13, text: "", titleCard: "Breast Cancer Awareness: Risk Factors, Early Detection & Treatment" });
+    expect(plan.blocks[0].slides.map((s) => s.number)).toEqual([1]);
+    expect(plan.blocks[1]).toMatchObject({ text: "Breast cancer is the most common cancer among women.", titleCard: null });
+  });
+
+  it("an edit read before the fix gets its title card too", async () => {
+    const { withCentreTitles } = await import("@/lib/plan/centre");
+    const old = parsePlan(readText("0:09-0:13\tOld"));
+    old.blocks[0].text = "Centre OST: Breast Cancer Awareness: Risk Factors";
+    const fixed = withCentreTitles(old);
+    expect(fixed.blocks[0]).toMatchObject({ text: "", titleCard: "Breast Cancer Awareness: Risk Factors" });
+    // Nothing else changes.
+    const plain = parsePlan(readText("0:09-0:13\tBreast cancer"));
+    expect(withCentreTitles(plain)).toBe(plain);
+  });
+});
+
+describe("title card pictures are not b-roll (2026-12-14)", () => {
+  it("a title card keeps its row's slide; one with none gets a fixed slide from 1001", async () => {
+    const { TITLE_SLIDE_BASE, titleSlides, withTitles } = await import("@/lib/plan/centre");
+    const plan = parsePlan(readText("0:09-0:13 Slide 1\nCentre OST:\nBreast Cancer Awareness\n0:14-0:18 Slide 2\nBreast cancer is common.\n1:00-1:04\nCentre OST: Treatment"));
+    expect([...titleSlides(plan)]).toEqual([1, TITLE_SLIDE_BASE]);
+    const again = withTitles(plan);
+    expect(again.blocks.at(-1)!.slides[0].number).toBe(TITLE_SLIDE_BASE);
+    // The same each time: nothing is saved.
+    expect(withTitles(plan).blocks.at(-1)!.slides[0].number).toBe(TITLE_SLIDE_BASE);
   });
 });

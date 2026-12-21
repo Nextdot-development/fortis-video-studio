@@ -43,6 +43,8 @@ export function EditActions({ edit, onChanged, onDeleted }: Props) {
           {starting || rendering ? <Loader2 className="animate-spin" /> : <Play />} {rendering ? "Rendering…" : "Approve and render"}
         </Button>
       )}
+      {/* The hospital may be left for later (patient testimonial): it picks the logo and end card. */}
+      {!edit.hospital && <span className="text-13 text-muted-foreground">Choose the hospital (Film tab) to render.</span>}
       <Button variant="ghost" className="ml-auto text-destructive hover:bg-[#fef2f2] hover:text-destructive-hover" onClick={() => setConfirm(true)} disabled={rendering}>
         <Trash2 /> Delete
       </Button>

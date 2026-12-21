@@ -2,17 +2,19 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { Download, ExternalLink, MoreHorizontal, Trash2 } from "lucide-react";
+import { Download, ExternalLink, MoreHorizontal, Pencil, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import { RenameDialog } from "@/components/ui/rename-dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import type { EditListItem } from "@/lib/edits";
 
-type Props = { edit: EditListItem; onDelete: (id: string) => Promise<boolean> };
+type Props = { edit: EditListItem; onDelete: (id: string) => Promise<boolean>; onRenamed?: () => void };
 
-export function EditActionsMenu({ edit, onDelete }: Props) {
+export function EditActionsMenu({ edit, onDelete, onRenamed }: Props) {
   const [confirm, setConfirm] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   return (
     <div onClick={(e) => e.stopPropagation()}>
       <DropdownMenu modal={false}>
@@ -38,12 +40,30 @@ export function EditActionsMenu({ edit, onDelete }: Props) {
               </span>
             )}
           </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setRenaming(true)}>
+            <Pencil /> Rename
+          </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem variant="destructive" onSelect={() => setConfirm(true)}>
             <Trash2 /> Delete
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
+      <RenameDialog
+        open={renaming}
+        title={`Rename “${edit.title}”`}
+        description="The finished film downloads under this name too."
+        value={edit.title}
+        onClose={() => setRenaming(false)}
+        onSave={async (title) => {
+          const res = await fetch(`/api/edits/${edit.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ title }) });
+          const body = await res.json().catch(() => ({}));
+          if (!res.ok) return toast.error(body.error ?? "The edit could not be renamed."), false;
+          toast.success(`Renamed to ${title}.`);
+          onRenamed?.();
+          return true;
+        }}
+      />
       <ConfirmDialog
         open={confirm}
         title={`Delete “${edit.title}”?`}

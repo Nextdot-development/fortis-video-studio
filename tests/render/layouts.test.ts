@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ffmpeg } from "@/lib/media/ffmpeg";
-import { keywordLines, keywordSpans, sentences, shortTextRaster, splitTwoLines, subtitlePages, subtitleRaster } from "@/lib/render/layouts";
+import { keywordLines, keywordSpans, sentences, shortTextRaster, shortTextSlideX, splitTwoLines, subtitlePages, subtitleRaster } from "@/lib/render/layouts";
 import { tempDir } from "../helpers/clips";
 
 const COMPARE = path.join(process.cwd(), "storage", "compare");
@@ -39,6 +39,14 @@ describe("Shorts on-screen text", () => {
     await sideBySide("short-text", "public/brand/shorts_sample1.mp4", 45.5, 41, r.png, r.left, r.top, "760:200:160:1310");
   });
 
+  it("colours the first line white and the second yellow, whatever the keywords", () => {
+    const colours = (r: { lines: string[]; spans: { color: string }[][] }) => r.spans.map((line) => [...new Set(line.map((s) => s.color))]);
+    expect(colours(shortTextRaster("Medical And Surgical Checks Ensure Safety", 1, ["Medical"]))).toEqual([["#FFFFFF"], ["#FBDD03"]]);
+    // One line (a single word): yellow if the planning document has it in bold, else white.
+    expect(colours(shortTextRaster("Hydrate", 1, ["Hydrate"]))).toEqual([["#FBDD03"]]);
+    expect(colours(shortTextRaster("Hydrate"))).toEqual([["#FFFFFF"]]);
+  });
+
   it("shrinks a little only when a line would not fit, then wraps", () => {
     const fits = shortTextRaster("Family Relatives May Become Donors");
     expect(fits.size).toBe(54);
@@ -49,12 +57,18 @@ describe("Shorts on-screen text", () => {
 });
 
 describe("Long-video subtitles", () => {
-  it("never breaks a sentence across pages: one long sentence gets three lines", () => {
+  it("never shows more than two lines: a long sentence splits at its commas", () => {
     const long =
       "It is also associated with a higher risk of Diabetes during pregnancy and High Blood Pressure during pregnancy if not treated adequately, and this is a much longer paragraph that needs a second page.";
     const pages = subtitlePages(long);
-    expect(pages).toHaveLength(1);
-    expect(pages[0].length).toBe(3);
+    expect(pages.length).toBeGreaterThan(1);
+    for (const p of pages) expect(p.length).toBeLessThanOrEqual(2);
+    expect(pages.flat().join(" ")).toBe(long);
+    // The split falls after a comma.
+    expect(pages[0].at(-1)).toMatch(/,$/);
+    // The editors' example (2026-12-14): three lines before.
+    const keyhole = "Like we have seen in this patient, nowadays a very novel surgical technique called Keyhole Brain Surgery is available with us for all kind of subarachnoid haemorrhage due to aneurysm rupture.";
+    for (const p of subtitlePages(keyhole)) expect(p.length).toBeLessThanOrEqual(2);
   });
 
   it("puts whole sentences on each page, sharing a page while they fit in two lines", () => {
@@ -63,17 +77,20 @@ describe("Long-video subtitles", () => {
     const pages = subtitlePages(text);
     expect(pages.flat().join(" ")).toBe(text);
     for (const p of pages) {
-      expect(p.length).toBeLessThanOrEqual(3);
+      expect(p.length).toBeLessThanOrEqual(2);
       // Every page ends at the end of a sentence.
       expect(p.at(-1)).toMatch(/[.!?]$/);
     }
   });
 
-  it("a three-line page keeps the box's bottom edge and grows upwards", () => {
+  it("keeps the box's top edge for one, two or three lines, growing downwards and staying in the frame", () => {
+    const one = subtitleRaster(["one line of text"], []);
     const two = subtitleRaster(["one line of text", "two lines of text"], []);
     const three = subtitleRaster(["one line of text", "two lines of text", "three lines of text"], []);
-    expect(three.top + three.height).toBe(two.top + two.height);
-    expect(two.top - three.top).toBeGreaterThan(50);
+    expect(one.top).toBe(two.top);
+    expect(three.top).toBe(two.top);
+    expect(three.height - two.height).toBeGreaterThan(40);
+    expect(three.top + three.height).toBeLessThan(1080);
   });
 
   it("colours keywords with the punctuation after them", () => {
@@ -86,15 +103,28 @@ describe("Long-video subtitles", () => {
     ]);
   });
 
-  it("draws the box where the sample's box is", async () => {
-    const lines = ["PMOS stands for Polyendocrine Metabolic Ovarian Syndrome, which was", "previously called PCOD or PCOS."];
-    expect(subtitlePages(lines.join(" "))).toEqual([lines]);
-    const r = subtitleRaster(lines, ["PMOS", "Polyendocrine Metabolic Ovarian Syndrome", "PCOD", "PCOS"]);
-    // Left-aligned like the sample: the box starts where the sample's does; it is as wide as our (narrower) line.
-    expect([r.left + 2, r.top + 2, r.top + r.height - 2]).toEqual([148, 901, 1034]);
-    // Never wider than the longest line allowed (maxWidth) plus its padding.
-    expect(r.left + r.width - 2).toBeLessThanOrEqual(148 + 1604 + 2 * 14);
-    await sideBySide("long-subtitle", "public/brand/long_sample1.mp4", 0.3, 20, r.png, r.left, r.top, "1700:180:110:880");
+  it("draws one box round both lines, centred, where the reference has it", () => {
+    const text = "Recently, in India, Breast Cancer has overtaken Cervical Cancer to become the most common cancer among women.";
+    const [lines] = subtitlePages(text);
+    expect(lines).toEqual(["Recently, in India, Breast Cancer has overtaken Cervical Cancer to become the most", "common cancer among women."]);
+    const r = subtitleRaster(lines, ["Cervical Cancer"]);
+    // The reference: x 158-1745, y 857-969.
+    expect(Math.abs(r.top + 2 - 858)).toBeLessThanOrEqual(1);
+    expect(r.top + r.height - 2).toBe(970);
+    expect(Math.abs(r.width - 4 - 1576)).toBeLessThanOrEqual(12);
+    // The same margin left and right.
+    expect(Math.abs(r.left + r.width / 2 - 960)).toBeLessThanOrEqual(1);
+  });
+
+  it("lets a long line run to the reference's margins, about 106 px from each side of the frame", () => {
+    const text = "These risk factors include a sedentary lifestyle, increased central obesity, being overweight, and a family history of Breast Cancer.";
+    const [lines] = subtitlePages(text);
+    expect(lines).toEqual(["These risk factors include a sedentary lifestyle, increased central obesity, being overweight,", "and a family history of Breast Cancer."]);
+    const r = subtitleRaster(lines, []);
+    const left = r.left + 2;
+    const right = 1920 - (r.left + r.width - 2);
+    expect(Math.abs(left - right)).toBeLessThanOrEqual(1);
+    expect(Math.abs(left - 106)).toBeLessThanOrEqual(6);
   });
 });
 
@@ -114,7 +144,46 @@ describe("every brand font draws every glyph", () => {
   it("draws the whole title card headline", async () => {
     const { titleCardRaster } = await import("@/lib/render/layouts");
     const r = titleCardRaster("PMOS or PCOS");
-    expect(r.width).toBeGreaterThan(600);
+    expect(r.width).toBeGreaterThan(400);
+  });
+});
+
+describe("long title card (Centre OST), as the editors' reference (2026-12-14)", () => {
+  it("wraps as the reference does and draws the bold words red", async () => {
+    const { titleCardRaster, titleRedWords, TITLE_CARD } = await import("@/lib/render/layouts");
+    const { wrap } = await import("@/lib/render/text");
+    const { fontFor } = await import("@/lib/render/fonts");
+    const title = "Is Robotic Cancer Surgery just hype?";
+    const lines = wrap(fontFor("titleCard").font, title, TITLE_CARD.size, TITLE_CARD.maxWidth);
+    expect(lines).toEqual(["Is Robotic", "Cancer Surgery", "just hype?"]);
+    expect(titleRedWords(title, ["Robotic Cancer Surgery"], lines)).toEqual([false, true, true, true, false, false]);
+    // No bold words (or all bold): after a colon, else the last line.
+    expect(titleRedWords("Breast Cancer Awareness: Risk Factors", [], ["Breast Cancer Awareness:", "Risk Factors"])).toEqual([false, false, false, true, true]);
+    expect(titleRedWords(title, [], lines)).toEqual([false, false, false, false, true, true]);
+    // Left of the picture, starting at x 85 as in the reference; centred across the frame without a picture.
+    const r = titleCardRaster(title, ["Robotic Cancer Surgery"]);
+    expect(Math.abs(r.left + 2 - TITLE_CARD.x)).toBeLessThan(12);
+    expect(r.left + r.width).toBeLessThan(1000);
+    const alone = titleCardRaster(title, ["Robotic Cancer Surgery"], false);
+    expect(Math.abs(alone.left + alone.width / 2 - 960)).toBeLessThan(10);
+  });
+
+  it("writes a picture for checking by eye (CHECK_DIR)", async () => {
+    const dirOut = process.env.CHECK_DIR;
+    if (!dirOut) return;
+    const { execFileSync } = await import("node:child_process");
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    const path = await import("node:path");
+    const { FFMPEG } = await import("@/lib/media/ffmpeg");
+    const { titleBackgroundRaster, titleCardRaster } = await import("@/lib/render/layouts");
+    mkdirSync(dirOut, { recursive: true });
+    const head = titleCardRaster("Is Robotic Cancer Surgery just hype?", ["Robotic Cancer Surgery"]);
+    const alone = titleCardRaster("Is Robotic Cancer Surgery just hype?", ["Robotic Cancer Surgery"], false);
+    writeFileSync(path.join(dirOut, "head.png"), head.png);
+    writeFileSync(path.join(dirOut, "alone.png"), alone.png);
+    writeFileSync(path.join(dirOut, "bg.png"), titleBackgroundRaster().png);
+    execFileSync(FFMPEG, ["-v", "error", "-y", "-ss", "1", "-i", "storage/brand/templates/title-long.mp4", "-i", path.join(dirOut, "head.png"), "-filter_complex", `[0:v][1:v]overlay=${head.left}:${head.top}`, "-frames:v", "1", path.join(dirOut, "title-frame.png")]);
+    execFileSync(FFMPEG, ["-v", "error", "-y", "-i", path.join(dirOut, "bg.png"), "-i", path.join(dirOut, "alone.png"), "-filter_complex", `[0:v][1:v]overlay=${alone.left}:${alone.top}`, path.join(dirOut, "title-alone.png")]);
   });
 });
 
@@ -149,39 +218,34 @@ describe("Shorts text colours and sizes", () => {
     expect(shortTextRaster("Sleep Well", 5).size).toBeCloseTo(54 * 1.5, 5);
   });
 
-  it("long-video subtitles grow their box upwards and keep its bottom edge", () => {
+  it("long-video subtitles grow their box downwards and keep its top edge", () => {
     const house = subtitleRaster(["One line of subtitle", "and a second one"], []);
-    const big = subtitleRaster(["One line of subtitle", "and a second one"], [], 1.2);
+    const big = subtitleRaster(["One line of subtitle", "and a second one"], [], 1.5);
     expect(big.height).toBeGreaterThan(house.height);
-    expect(big.top + big.height).toBe(house.top + house.height);
+    expect(big.top).toBe(house.top);
+    expect(big.top + big.height).toBeLessThan(1080);
   });
 });
 
-describe("long-video subtitles are left-aligned", () => {
-  it("starts a short line at the box's left edge, as the sample does", async () => {
+describe("long-video subtitles", () => {
+  it("sets a single line with the same margin left and right, in the box and in the frame", async () => {
     const { spawnSync } = await import("node:child_process");
     const { FFMPEG } = await import("@/lib/media/ffmpeg");
-    const { LONG_SUBTITLE } = await import("@/lib/render/layouts");
-    const r = subtitleRaster(["A short line"], []);
-    const size = spawnSync(FFMPEG, ["-v", "error", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], { input: r.png, maxBuffer: 1 << 26 });
-    const width = r.width;
-    // The dark box is only as wide as the text: a short line gets a short box.
-    expect(r.width).toBeLessThan(500);
-    const height = size.stdout.length / 3 / width;
+    const r = subtitleRaster(["The incidence of Breast Cancer is one in eight women in the Western world."], []);
+    const raw = spawnSync(FFMPEG, ["-v", "error", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], { input: r.png, maxBuffer: 1 << 26 }).stdout;
     let x1 = Infinity, x2 = -1;
-    for (let y = 0; y < height; y++)
-      for (let x = 0; x < width; x++) {
-        const i = (y * width + x) * 3;
-        if (size.stdout[i] > 200 && size.stdout[i + 1] > 200 && size.stdout[i + 2] > 200) {
-          x1 = Math.min(x1, x);
-          x2 = Math.max(x2, x);
-        }
+    for (let i = 0; i < raw.length; i += 3)
+      if (Math.min(raw[i], raw[i + 1], raw[i + 2]) > 200) {
+        const x = (i / 3) % r.width;
+        x1 = Math.min(x1, x);
+        x2 = Math.max(x2, x);
       }
-    // The sample's glyphs start at x ≈ 161, 13 px into the box.
-    expect(r.left + x1).toBeGreaterThanOrEqual(LONG_SUBTITLE.box.x1 + 8);
-    expect(r.left + x1).toBeLessThanOrEqual(LONG_SUBTITLE.box.x1 + 22);
-    expect(Number.isInteger(height)).toBe(true);
-    expect(x2).toBeGreaterThan(x1);
+    expect(Math.abs(r.left + r.width / 2 - 960)).toBeLessThanOrEqual(1);
+    expect(Math.abs(x1 - (r.width - 1 - x2))).toBeLessThanOrEqual(4);
+    // 68 px high, its top where a two-line box starts (858), not its bottom (the user, 2026-12-18).
+    expect(r.top + 2).toBe(858);
+    expect(r.height - 4).toBeGreaterThanOrEqual(66);
+    expect(r.height - 4).toBeLessThanOrEqual(69);
   });
 
   it("never leaves one or two words alone on the last page", () => {
@@ -190,5 +254,37 @@ describe("long-video subtitles are left-aligned", () => {
     const pages = subtitlePages(text);
     expect(pages.flat().join(" ")).toBe(text);
     expect(pages.at(-1)!.join(" ").split(" ").length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe("Shorts text entry (both samples, frame by frame)", () => {
+  // Evaluates the overlay x expression the way ffmpeg does, for t in seconds.
+  const xAt = (expr: string, t: number) => Function("t", "max", `return ${expr.slice(1, -1)}`)(t, Math.max) as number;
+
+  it("starts just off the right edge, moves at a steady 82 px a frame (25 fps) and stops dead in place", () => {
+    const x = shortTextSlideX(247, 10);
+    expect(xAt(x, 10)).toBe(1080);
+    const steps = [1, 2, 3, 4].map((n) => xAt(x, 10 + (n - 1) / 25) - xAt(x, 10 + n / 25));
+    for (const s of steps) expect(s).toBeCloseTo(82, 0);
+    // Shorts 2 opening: 739 px from x 986 to 247 in 9 frames, then held.
+    expect(xAt(x, 10 + 0.45)).toBe(247);
+    expect(xAt(x, 12)).toBe(247);
+  });
+});
+
+describe("a normal Short's text colours (the user's choice, 2026-12-18)", () => {
+  const colours = (r: ReturnType<typeof shortTextRaster>) => r.spans.map((line) => line.map((s) => [s.text.trim(), s.color]));
+  it("first line white and second yellow, as the samples", () => {
+    expect(colours(shortTextRaster("Never Put Objects Inside Your Ear", 1, ["Objects"]))).toEqual([
+      [["Never Put Objects", "#FFFFFF"]],
+      [["Inside Your Ear", "#FBDD03"]],
+    ]);
+  });
+
+  it("or all white with the bold words yellow, on both lines", () => {
+    const r = shortTextRaster("Never Put Objects Inside Your Ear", 1, ["Objects", "Ear"], "keywords");
+    const flat = r.spans.flat().filter((s) => s.text.trim());
+    expect(flat.filter((s) => s.color === "#FBDD03").map((s) => s.text.replace(/\s+/g, ""))).toEqual(["Objects", "Ear"]);
+    expect(flat.filter((s) => s.color === "#FFFFFF").map((s) => s.text.trim()).join(" ")).toBe("Never Put Inside Your");
   });
 });

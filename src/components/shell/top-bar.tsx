@@ -6,7 +6,7 @@ export type Crumb = { label: string; href?: string };
 
 /** Breadcrumbs on the left (the last one is the current page), actions on the right. */
 export function TopBar({ crumbs: own, actions }: { crumbs: Crumb[]; actions?: ReactNode }) {
-  const crumbs: Crumb[] = [{ label: "Video Studio", href: "/" }, ...own];
+  const crumbs: Crumb[] = [{ label: "Video Studio Fortis", href: "/" }, ...own];
   return (
     <header className="top-0 z-30 flex h-14 shrink-0 items-center gap-4 border-b bg-[rgba(255,255,255,0.85)] px-4 backdrop-blur-[8px] nav:sticky nav:px-6">
       <nav aria-label="Breadcrumb" className="min-w-0 flex-1">

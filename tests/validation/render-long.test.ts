@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
+import { tempDir } from "../helpers/clips";
 import { analyseAudio } from "@/lib/media/audio";
 import { ffmpeg } from "@/lib/media/ffmpeg";
 import { probe } from "@/lib/media/probe";
@@ -19,6 +20,10 @@ const OUT = "storage/compare";
 describe.skipIf(!existsSync(RAW) || !existsSync("storage/brand/manifest.json"))("long video from the real raw recording", () => {
   it("keeps the listed ranges like the editor and renders the long layout", async () => {
     await mkdir(OUT, { recursive: true });
+    // Films and working files go in a temporary folder, deleted afterwards: only the comparison pictures and notes are
+    // kept in storage/compare.
+    const scratch = await tempDir();
+    onTestFinished(() => rm(scratch, { recursive: true, force: true }));
     const plan = await readPlan({ file: new Uint8Array(await readFile("public/brand/long_planning_sample.pdf")) });
     const info = await probe(RAW);
     const audio = await analyseAudio(RAW);
@@ -36,12 +41,12 @@ describe.skipIf(!existsSync(RAW) || !existsSync("storage/brand/manifest.json"))(
     expect(near(timeline.segments[2].to, 183.4, 0.4)).toBe(true);
 
     const fps = fpsOf(info);
-    const out = path.join(OUT, "long-ours.mp4");
+    const out = path.join(scratch, "long-ours.mp4");
     const started = Date.now();
     const { duration } = await renderFilm({
       raw: RAW, probe: info, analysis: audio, timeline, hospital: "raheja", brolls: [],
-      settings: withDefaults(null), workDir: path.join(OUT, "work-long"), out,
-      extraLayers: [await plateLayer({ speaker: plan.speaker, format: "long", start: timeline.plate!.start, end: timeline.plate!.end, fps, dir: path.join(OUT, "work-long", "plate") })],
+      settings: withDefaults(null), workDir: path.join(scratch, "work"), out,
+      extraLayers: [await plateLayer({ speaker: plan.speaker, format: "long", start: timeline.plate!.start, end: timeline.plate!.end, fps, dir: path.join(scratch, "work", "plate") })],
     });
     await writeFile(path.join(OUT, "long-render.json"), JSON.stringify({ seconds: (Date.now() - started) / 1000, duration, timeline }, null, 1));
     const made = await probe(out);

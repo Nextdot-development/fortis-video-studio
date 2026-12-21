@@ -61,16 +61,17 @@ export function Sheet({ onClose, label, header, footer, children }: Props) {
         aria-modal="true"
         aria-label={label}
         tabIndex={-1}
-        className="fixed inset-y-0 right-0 z-40 flex w-[min(620px,100vw)] animate-sheet-in flex-col border-l bg-card text-foreground shadow-lg outline-none"
+        className="fixed inset-y-0 right-0 z-40 flex w-[min(640px,100vw)] animate-sheet-in flex-col border-l bg-card text-foreground shadow-lg outline-none"
       >
-        <header className="flex shrink-0 items-start gap-4 border-b px-6 pt-5 pb-4">
+        {/* One line of text makes it 56 px, the height of the page's top bar. */}
+        <header className="flex min-h-14 shrink-0 items-start gap-4 border-b px-4 pt-3.5 pb-[13px] sm:px-6">
           <div className="min-w-0 flex-1">{header}</div>
-          <Button variant="ghost" size="icon-sm" onClick={onClose} aria-label="Close">
+          <Button variant="ghost" size="icon-sm" className="-my-0.5" onClick={onClose} aria-label="Close">
             <X />
           </Button>
         </header>
-        <div className="@container flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-4 py-6 @[480px]:px-6">{children}</div>
-        {footer && <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t px-6 py-4">{footer}</footer>}
+        <div className="@container flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-4 py-6 sm:px-6">{children}</div>
+        {footer && <footer className="flex shrink-0 flex-wrap items-center gap-2 border-t px-4 py-4 sm:px-6">{footer}</footer>}
       </div>
     </>,
     document.body,

@@ -21,7 +21,7 @@ export function FormSection({ label, optional, description, action, children }: 
   );
 }
 
-/** "──── or paste a Google Docs link ────" */
+/** "──── or paste a Google Docs or Sheets link ────" */
 export function OrDivider({ children }: { children: ReactNode }) {
   return (
     <div className="flex items-center gap-3 text-13 text-muted-foreground">

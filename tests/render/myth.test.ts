@@ -166,4 +166,23 @@ describe("Myth vs Fact timeline", () => {
   it("keeps only the kept parts that lie inside the answers", () => {
     expect(answerSegments([{ from: 0, to: 50 }, { from: 70, to: 100 }], [{ from: 30, to: 45 }, { from: 60, to: 80 }])).toEqual([[{ from: 30, to: 45 }], [{ from: 70, to: 80 }]]);
   });
+  it("places b-roll added by hand (no planning document) at its recording times, after the cards before it", () => {
+    const raw = 50; // inside question 2's answer (42.5–60)
+    const withBroll = mythTimeline({
+      myth: { questions: QUESTIONS.map((text, i) => ({ text, answer: i === 1 ? { from: 42.5, to: 60 } : i === 6 ? { from: 163.2, to: 166.7 } : null })) },
+      words: words as Word[],
+      pauses,
+      duration: DURATION,
+      voice: null,
+      slidesWithMedia: [1],
+      brollAt: { 1: { from: raw, to: raw + 3 } },
+    });
+    const spliced = spliceTimeline(withBroll);
+    expect(spliced.brolls).toHaveLength(1);
+    const b = spliced.brolls[0];
+    expect(b.slide).toBe(1);
+    expect(b.end - b.start).toBeGreaterThan(2);
+    // In the film it starts after question 2's card.
+    expect(b.start).toBeGreaterThanOrEqual(toFinal(spliced.myth!.cards, qs[1].at));
+  });
 });

@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
+import { Switch } from "@/components/ui/switch";
 import { useAutosave } from "@/hooks/use-autosave";
 import { Input } from "@/components/ui/input";
 import { clock, parseClock } from "@/lib/client/time";
@@ -18,20 +19,21 @@ import type { Broll } from "@/lib/edits";
 import type { FileRef } from "@/lib/prepare";
 import { DEFAULT_BROLL_FRAME, type BrollFrame } from "@/lib/render/settings";
 
-/** Picture controls, in plain words. */
+/**
+ * Picture controls, in plain words: only what dragging the preview cannot do. Where the box sits and which part of
+ * the picture shows are set by dragging it.
+ */
 const CONTROLS: { key: keyof BrollFrame; label: string; min: number; max: number; step: number; show: (v: number) => string; ends: [string, string] }[] = [
   { key: "scale", label: "Size", min: 0.2, max: 1, step: 0.01, show: (v) => (v >= 0.99 ? "Fills the screen" : `${Math.round(v * 100)}%`), ends: ["Small box", "Full screen"] },
-  { key: "x", label: "Box position, left to right", min: 0, max: 1, step: 0.01, show: (v) => `${Math.round(v * 100)}%`, ends: ["Left", "Right"] },
-  { key: "y", label: "Box position, top to bottom", min: 0, max: 1, step: 0.01, show: (v) => `${Math.round(v * 100)}%`, ends: ["Top", "Bottom"] },
-  { key: "zoom", label: "Zoom into the video", min: 1, max: 4, step: 0.05, show: (v) => `${v.toFixed(1)}×`, ends: ["Whole video", "Closer"] },
-  { key: "focusX", label: "Which part shows, left to right", min: 0, max: 1, step: 0.01, show: (v) => `${Math.round(v * 100)}%`, ends: ["Left side", "Right side"] },
-  { key: "focusY", label: "Which part shows, top to bottom", min: 0, max: 1, step: 0.01, show: (v) => `${Math.round(v * 100)}%`, ends: ["Top", "Bottom"] },
+  { key: "zoom", label: "Zoom", min: 1, max: 4, step: 0.05, show: (v) => `${v.toFixed(1)}×`, ends: ["Whole picture", "Closer"] },
 ];
 
 type Props = {
   slide: { number: number; label: string | null; popup: boolean; context: string };
   broll: Broll | null;
   format: "short" | "long";
+  /** BG cut: the picture always fills the top behind the doctor; the preview shows the doctor cut out in front. */
+  bgcut?: { cutout: string } | null;
   background: string;
   rendered: boolean;
   /** Where the b-roll plays now, in recording seconds (null when it is not in the film). */
@@ -40,18 +42,22 @@ type Props = {
   cue?: string | null;
   /** Where the planning document puts it, in recording seconds. */
   planned: PlateAt | null;
+  /** Added by hand (BG cut without a planning document): its times are its own, there is no planned time. */
+  manual?: boolean;
+  /** Testimonial told by the doctor: a switch for blurring the faces in this b-roll (off unless turned on). */
+  faceBlur?: boolean;
   /** Why it is not in the film (`left`), or why it was shortened, in plain words. */
   note: { text: string; left: boolean } | null;
-  onSaveFrame: (slide: number, frame: BrollFrame & { at: PlateAt | null }) => Promise<true | string>;
+  onSaveFrame: (slide: number, frame: BrollFrame & { at: PlateAt | null; hideFaces?: boolean }) => Promise<true | string>;
   onReplace: (slide: number, ref: FileRef) => Promise<boolean>;
   onRemove: (slide: number) => Promise<void>;
 };
 
-type Saved = BrollFrame & { at: PlateAt | null };
+type Saved = BrollFrame & { at: PlateAt | null; hideFaces?: boolean };
 
-export function BrollSlideCard({ slide, broll, format, background, rendered, shownAt, cue, planned, note, onSaveFrame, onReplace, onRemove }: Props) {
-  const stored = broll?.settings as (Partial<BrollFrame> & { at?: PlateAt | null }) | undefined;
-  const saved: Saved = { ...DEFAULT_BROLL_FRAME, ...stored, at: stored?.at ?? null };
+export function BrollSlideCard({ slide, broll, format, bgcut, background, rendered, shownAt, cue, planned, manual, faceBlur, note, onSaveFrame, onReplace, onRemove }: Props) {
+  const stored = broll?.settings as (Partial<BrollFrame> & { at?: PlateAt | null; hideFaces?: boolean }) | undefined;
+  const saved: Saved = { ...DEFAULT_BROLL_FRAME, ...stored, at: stored?.at ?? null, ...(faceBlur ? { hideFaces: stored?.hideFaces === true } : {}) };
   const [frame, setFrame] = useState<Saved>(saved);
   // Nothing about the video changes until the editor asks: picture controls open with "Move or resize", the upload
   // with "Replace video" / "Add a video".
@@ -81,12 +87,15 @@ export function BrollSlideCard({ slide, broll, format, background, rendered, sho
     setTimesShown((n) => n + 1);
   };
 
-  const picture = frame.scale >= 0.99 ? "Fills the whole screen" : `A box, ${Math.round(frame.scale * 100)}% of the screen`;
+  const picture = bgcut ? "Fills the top, behind the doctor" : frame.scale >= 0.99 ? "Fills the whole screen" : `A box, ${Math.round(frame.scale * 100)}% of the screen`;
+  // BG cut has no size: its picture always fills the top.
+  const controls = bgcut ? CONTROLS.filter((c) => c.key !== "scale") : CONTROLS;
+  const changed = (Object.keys(DEFAULT_BROLL_FRAME) as (keyof BrollFrame)[]).some((key) => (bgcut ? !["scale", "x", "y"].includes(key) : true) && Math.abs(frame[key] - DEFAULT_BROLL_FRAME[key]) > 0.001);
 
   return (
     <div className="rounded-sm border p-4">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span className="text-sm font-medium">Slide {slide.number}</span>
+        <span className="text-sm font-medium">{manual ? `B-roll ${slide.number}` : `Slide ${slide.number}`}</span>
         {slide.popup && <Badge>Pop-up sticker</Badge>}
         {slide.context && (
           <span className="min-w-0 flex-1 truncate text-13 text-muted-foreground" title={slide.context}>
@@ -102,10 +111,11 @@ export function BrollSlideCard({ slide, broll, format, background, rendered, sho
               <BrollPreview
                 format={format}
                 frame={frame}
+                bgcut={bgcut && broll ? { cutout: bgcut.cutout, borders: `/api/brolls/${broll.id}/borders` } : null}
                 src={`/api/brolls/${broll.id}/media`}
                 kind={broll.kind}
                 background={background}
-                width={format === "short" ? 160 : 300}
+                width={format === "short" ? (bgcut ? 200 : 160) : 300}
                 onFrame={adjusting ? (f) => setFrame((x) => ({ ...x, ...f })) : undefined}
               />
               <p className="max-w-75 truncate text-xs text-muted-foreground" title={broll.original_name ?? undefined}>
@@ -122,7 +132,7 @@ export function BrollSlideCard({ slide, broll, format, background, rendered, sho
                 {shownAt ? (
                   <p className="text-13">
                     Plays from <b className="tabular-nums">{clock(shownAt.from)}</b> to <b className="tabular-nums">{clock(shownAt.to)}</b> of the recording
-                    <span className="text-muted-foreground">{frame.at ? " · time you set" : cue ? ` · when the doctor says “${cue}”` : " · as planned"}</span>
+                    <span className="text-muted-foreground">{manual ? "" : frame.at ? " · time you set" : cue ? ` · when the doctor says “${cue}”` : " · as planned"}</span>
                   </p>
                 ) : (
                   <p className="flex items-start gap-1.5 text-13 text-warn">
@@ -141,7 +151,7 @@ export function BrollSlideCard({ slide, broll, format, background, rendered, sho
                       End
                       <TimeBox value={times.to} label={`Slide ${slide.number} video ends at`} onCommit={(v) => setTime("to", v)} />
                     </label>
-                    {frame.at && (
+                    {frame.at && !manual && (
                       <Button size="sm" variant="ghost" onClick={backToPlan}>
                         <RotateCcw /> Back to the planned time
                       </Button>
@@ -149,8 +159,24 @@ export function BrollSlideCard({ slide, broll, format, background, rendered, sho
                   </div>
                 )}
                 {timeError && <p className="text-xs text-destructive-hover">{timeError}</p>}
-                <p className="text-xs text-muted-foreground">Times are from the original recording, the same as in the planning document.</p>
+                <p className="text-xs text-muted-foreground">
+                  Times are from the original recording, the same as in the {manual ? "transcript" : "planning document"}.
+                </p>
               </section>
+
+              {faceBlur && (
+                <section className="flex flex-col gap-1">
+                  <div className="flex items-center gap-2">
+                    <Switch id={`blur-${slide.number}`} checked={frame.hideFaces === true} onCheckedChange={(v) => setFrame((f) => ({ ...f, hideFaces: v }))} />
+                    <Label htmlFor={`blur-${slide.number}`} className="text-13 font-medium">
+                      Blur faces
+                    </Label>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {frame.hideFaces ? "Faces in this b-roll are blurred." : "Shown as it is. Turn on only if it shows the real patient."}
+                  </p>
+                </section>
+              )}
 
               {/* Picture */}
               <section className="flex flex-col gap-2">
@@ -177,29 +203,32 @@ export function BrollSlideCard({ slide, broll, format, background, rendered, sho
                 {adjusting && (
                   <div className="mt-2 grid gap-x-6 gap-y-4 @c3:grid-cols-2">
                     <p className="text-xs text-muted-foreground @c3:col-span-2">
-                      {frame.scale >= 0.99 ? "Drag the picture to choose which part shows." : "Drag the box to move it. Hold Shift and drag to choose which part of the video shows."}
+                      {bgcut
+                        ? "Drag the picture to choose which part shows around the doctor."
+                        : frame.scale >= 0.99
+                          ? "Drag the picture to choose which part shows."
+                          : "Drag the box to move it. Hold Shift and drag to choose which part of the picture shows."}
                     </p>
-                    {CONTROLS.map((c) => {
-                      const off = (c.key === "x" || c.key === "y") && frame.scale >= 0.99;
-                      return (
-                        <div key={c.key} className={off ? "opacity-50" : undefined}>
-                          <div className="mb-2 flex justify-between gap-2">
-                            <Label>{c.label}</Label>
-                            <span className="text-13 text-muted-foreground tabular-nums">{c.show(frame[c.key])}</span>
-                          </div>
-                          <Slider aria-label={c.label} min={c.min} max={c.max} step={c.step} value={[frame[c.key]]} disabled={off} onValueChange={([v]) => setFrame((f) => ({ ...f, [c.key]: v }))} />
-                          <div className="mt-1 flex justify-between text-xs text-muted-foreground">
-                            <span>{c.ends[0]}</span>
-                            <span>{c.ends[1]}</span>
-                          </div>
+                    {controls.map((c) => (
+                      <div key={c.key}>
+                        <div className="mb-2 flex justify-between gap-2">
+                          <Label>{c.label}</Label>
+                          <span className="text-13 text-muted-foreground tabular-nums">{c.show(frame[c.key])}</span>
                         </div>
-                      );
-                    })}
-                    <div className="@c3:col-span-2">
-                      <Button size="sm" variant="ghost" onClick={() => setFrame((f) => ({ ...DEFAULT_BROLL_FRAME, at: f.at }))}>
-                        <RotateCcw /> Fill the whole screen again
-                      </Button>
-                    </div>
+                        <Slider aria-label={c.label} min={c.min} max={c.max} step={c.step} value={[frame[c.key]]} onValueChange={([v]) => setFrame((f) => ({ ...f, [c.key]: v }))} />
+                        <div className="mt-1 flex justify-between text-xs text-muted-foreground">
+                          <span>{c.ends[0]}</span>
+                          <span>{c.ends[1]}</span>
+                        </div>
+                      </div>
+                    ))}
+                    {changed && (
+                      <div className="@c3:col-span-2">
+                        <Button size="sm" variant="ghost" onClick={() => setFrame((f) => ({ ...DEFAULT_BROLL_FRAME, at: f.at }))}>
+                          <RotateCcw /> Reset picture
+                        </Button>
+                      </div>
+                    )}
                   </div>
                 )}
               </section>
@@ -254,7 +283,7 @@ export function BrollSlideCard({ slide, broll, format, background, rendered, sho
  * A time ("0:20", "1:05.5") that takes effect when the editor presses Enter or leaves the box, so half-typed times
  * ("0", "0:2") are never used. A time it cannot read turns red and goes back to the last good one.
  */
-function TimeBox({ value, label, onCommit }: { value: number; label: string; onCommit: (v: number) => void }) {
+export function TimeBox({ value, label, onCommit }: { value: number; label: string; onCommit: (v: number) => void }) {
   const [text, setText] = useState(clock(value));
   const [bad, setBad] = useState(false);
   const commit = () => {

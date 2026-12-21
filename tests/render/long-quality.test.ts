@@ -6,8 +6,9 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { logoBoxFor } from "@/lib/brand/assets";
+import { LOGO_BOX, logoBox } from "@/lib/brand/assets";
 import { FFMPEG, ffmpeg } from "@/lib/media/ffmpeg";
+import { probe } from "@/lib/media/probe";
 import { graphicFit } from "@/lib/render/broll-fit";
 import { enhanceFrom } from "@/lib/render/enhance";
 import { SLIDES, STILL_TO_FILM } from "@/lib/render/film";
@@ -43,18 +44,18 @@ describe("overlay colours reach the film as drawn (green was too dark, the film 
 });
 
 describe("corner logo size (was too big on long films)", () => {
-  it("Fortis | IHH logo on long films is the channel's size", () => {
-    for (const h of ["kalyan", "mulund", "vashi"]) {
-      const b = logoBoxFor(h, "long");
-      expect(b.w).toBeLessThanOrEqual(455);
-      expect(b.h).toBeLessThanOrEqual(140);
-      expect(b.x + b.w).toBe(1920);
+  it("is the channel's size, in the same place for every hospital", async () => {
+    expect(LOGO_BOX.long).toMatchObject({ x: 1472, y: 0, w: 448, h: 140 });
+    for (const h of ["kalyan", "mulund", "vashi", "raheja"]) {
+      const b = await logoBox(h, "long");
+      expect([b.x, b.y]).toEqual([1472, 0]);
+      expect(await probe(b.file)).toMatchObject({ width: 448, height: 140 });
     }
   });
 
   it("Kalyan and Mulund keep the corner logo on the end screen in long films too", () => {
     const src = readFileSync(path.join(process.cwd(), "src", "lib", "render", "film.ts"), "utf8");
-    expect(src).toMatch(/const endLogo = logoOnEndScreen\(f\.hospital\)/);
+    expect(src).toMatch(/const endLogo = [^\n]*logoOnEndScreen\(f\.hospital\)/);
   });
 });
 
@@ -92,9 +93,9 @@ describe("graphic b-roll is never hidden under the subtitles", () => {
   });
 });
 
-describe("subtitles and picture look (left-aligned, no lone word, never darkened)", () => {
-  it("subtitles are left-aligned in the sample's band", () => {
-    expect(LONG_SUBTITLE.box.x1).toBe(148);
+describe("subtitles and picture look (one centred box, no lone word, never darkened)", () => {
+  it("subtitles sit in one centred box", () => {
+    expect(LONG_SUBTITLE.centerX).toBe(960);
   });
 
   it("no subtitle page of one or two words", () => {
@@ -110,7 +111,6 @@ describe("subtitles and picture look (left-aligned, no lone word, never darkened
 describe.skipIf(!existsSync("storage/validation/long_raw.mp4"))("render speed-up keeps the same picture (Intel graphics)", () => {
   it("frames the doctor exactly as the processor does, at any zoom and position", async () => {
     const { qsvFor, QSV_INPUT } = await import("@/lib/media/hwaccel");
-    const { probe } = await import("@/lib/media/probe");
     const { framingChain, framingChainQsv } = await import("@/lib/render/settings");
     const raw = "storage/validation/long_raw.mp4";
     if (!(await qsvFor(raw, await probe(raw)))) return;

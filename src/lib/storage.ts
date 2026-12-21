@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 
 export const STORAGE_DIR = path.resolve(process.env.STORAGE_DIR ?? path.join(/* turbopackIgnore: true */ process.cwd(), "storage"));
 
-export type Area = "uploads" | "partial" | "recordings" | "broll" | "films" | "thumbnails" | "voice" | "myth" | "tmp";
+export type Area = "uploads" | "partial" | "recordings" | "recording-parts" | "broll" | "films" | "thumbnails" | "voice" | "myth" | "tmp";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const isUuid = (id: string) => UUID.test(id);

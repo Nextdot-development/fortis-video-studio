@@ -1,7 +1,8 @@
 // Myth vs Fact artwork: copies the template's pictures from fortis_assests/Myth facts into storage/brand/myth/
 // and adds them to manifest.json. Run on its own (node scripts/import-myth.mjs) or from import-brand.mjs.
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import ff from "ffmpeg-static";
@@ -86,13 +87,26 @@ export async function importMyth(src, out) {
   };
 }
 
-// Run directly: add the myth artwork to an existing manifest.
+/**
+ * Myth vs Fact's music: the track the sample's Premiere project plays ("Slam Dunk", FLYIN). Matched against the
+ * sample's sound: one unbroken run from 10.142 s into the track.
+ */
+export async function importMythMusic(src, out) {
+  const file = path.join(src, DIR, "01KJTNH27XSEQ1PZ11SD8ZHVGM.mp3");
+  if (!existsSync(file)) return null;
+  await mkdir(path.join(out, "music"), { recursive: true });
+  await copyFile(file, path.join(out, "music", "myth_bgmusic.mp3"));
+  return { file: "music/myth_bgmusic.mp3", name: "Myth vs Fact music", duration: 230.9, start: 10.142 };
+}
+
+// Run directly ("music" as the second argument: only the music): add the myth artwork to an existing manifest.
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const SRC = path.resolve(process.argv[2] ?? "fortis_assests");
   const OUT = path.resolve(process.env.STORAGE_DIR ?? "storage", "brand");
   const file = path.join(OUT, "manifest.json");
   const manifest = JSON.parse(await readFile(file, "utf8"));
-  manifest.myth = await importMyth(SRC, OUT);
+  if (process.argv[3] !== "music") manifest.myth = await importMyth(SRC, OUT);
+  manifest.mythMusic = await importMythMusic(SRC, OUT);
   await writeFile(file, JSON.stringify(manifest, null, 2));
-  console.log(`Myth vs Fact artwork copied to ${path.join(OUT, "myth")}.`);
+  console.log(`Myth vs Fact ${process.argv[3] === "music" ? "music" : "artwork and music"} copied to ${OUT}.`);
 }

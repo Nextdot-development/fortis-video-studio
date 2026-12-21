@@ -27,6 +27,8 @@ export async function joinParts(
   parts: string[],
   out: string,
   onProgress?: (fraction: number) => void,
+  /** Keep the part files after joining (a recording's parts can be rearranged later). */
+  keep = false,
 ): Promise<JoinResult> {
   if (!parts.length) throw new Error("No parts to join");
   const probes = await Promise.all(parts.map(probe));
@@ -68,6 +70,6 @@ export async function joinParts(
   }
   onProgress?.(1);
   const result = await probe(out);
-  await Promise.all(parts.map((p) => unlink(p).catch(() => {})));
+  if (!keep) await Promise.all(parts.map((p) => unlink(p).catch(() => {})));
   return { probe: result, copied };
 }

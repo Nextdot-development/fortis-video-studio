@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Link2, Upload } from "lucide-react";
+import { FolderOpen, Link2, Upload } from "lucide-react";
 import { DriveLinkInput } from "@/components/new-edit/drive-link-input";
+import { StoredPicker } from "@/components/new-edit/stored-picker";
 import { UploadList } from "@/components/new-edit/upload-list";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -12,7 +13,8 @@ import { formatTime } from "@/lib/plan/time";
 import type { FileRef } from "@/lib/prepare";
 
 /** `cue`: what the slide shows, in the planning document's words ("Diabetes"), used to pick a clip by its name. */
-export type SlideInfo = { number: number; from: number; to: number | null; label: string | null; popup: boolean; context: string; cue?: string | null };
+/** `titleCard`: the slide is the picture in a long video's title card frame (Centre OST). */
+export type SlideInfo = { number: number; from: number; to: number | null; label: string | null; popup: boolean; context: string; cue?: string | null; titleCard?: boolean };
 export type FolderFile = { id: string; name: string };
 
 const NONE = "none";
@@ -39,13 +41,18 @@ export function BrollRow({ slide, folder, suggested, onChange }: Props) {
   // A suggestion that arrives after the folder loads applies until the editor picks something themselves.
   const shown = !picked && suggested ? `drive:${suggested}` : choice;
   const item = uploads.items[0];
+  const [browsing, setBrowsing] = useState(false);
 
   useEffect(() => {
-    if (shown.startsWith("drive:")) onChange(slide.number, { driveUrl: driveFileUrl(shown.slice(6)) }, false);
+    if (shown.startsWith("drive:upload:")) {
+      // A page of a Canva download, already unpacked on the server.
+      const upload = shown.slice(13);
+      onChange(slide.number, { upload, name: folder.find((f) => f.id === `upload:${upload}`)?.name ?? upload }, false);
+    } else if (shown.startsWith("drive:")) onChange(slide.number, { driveUrl: driveFileUrl(shown.slice(6)) }, false);
     else if (shown === UPLOAD) onChange(slide.number, item?.result ? { upload: item.result.upload, name: item.result.name } : null, uploads.busy);
     else if (shown === LINK) onChange(slide.number, drive.ready ? { driveUrl: drive.url } : null, drive.checking);
     else onChange(slide.number, null, false);
-  }, [shown, item?.result, uploads.busy, drive.ready, drive.url, drive.checking, slide.number, onChange]);
+  }, [shown, item?.result, uploads.busy, drive.ready, drive.url, drive.checking, slide.number, onChange, folder]);
 
   const choose = (v: string) => {
     setPicked(true);
@@ -55,34 +62,37 @@ export function BrollRow({ slide, folder, suggested, onChange }: Props) {
 
   return (
     <div className="space-y-2">
-      <div className="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-3 gap-y-2 @c2:grid-cols-[88px_minmax(0,1fr)_auto]">
+      <div className="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-x-3 gap-y-2">
         <div className="min-w-0">
-          <p className="text-sm font-medium">Slide {slide.number}</p>
+          <p className="text-sm font-medium">{slide.titleCard ? "Title card" : `Slide ${slide.number}`}</p>
           <p className="text-13 text-muted-foreground tabular-nums" title={slide.context}>
             {time}
           </p>
         </div>
         <Select value={shown} onValueChange={choose}>
-          <SelectTrigger aria-label={`Clip for slide ${slide.number}`}>
+          <SelectTrigger aria-label={slide.titleCard ? `Picture for the title card (slide ${slide.number})` : `Clip for slide ${slide.number}`}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value={NONE}>No clip: show the speaker</SelectItem>
+            <SelectItem value={NONE}>{slide.titleCard ? "No picture: the title alone" : "No clip: show the speaker"}</SelectItem>
             {folder.map((f) => (
               <SelectItem key={f.id} value={`drive:${f.id}`}>
                 {f.name}
               </SelectItem>
             ))}
-            {item && <SelectItem value={UPLOAD}>{item.name} (uploaded)</SelectItem>}
+            {item && <SelectItem value={UPLOAD}>{item.name}{uploads.stored.length ? "" : " (uploaded)"}</SelectItem>}
             {(drive.url || shown === LINK) && <SelectItem value={LINK}>Drive link</SelectItem>}
           </SelectContent>
         </Select>
-        <div className="col-start-2 flex gap-2 @c2:col-start-auto">
-          <Button type="button" variant="outline" onClick={() => input.current?.click()}>
+        <div className="col-start-2 flex flex-wrap gap-2">
+          <Button type="button" size="sm" variant="outline" onClick={() => input.current?.click()}>
             <Upload /> Upload
           </Button>
-          <Button type="button" variant="ghost" onClick={() => choose(LINK)}>
+          <Button type="button" size="sm" variant="ghost" onClick={() => choose(LINK)}>
             <Link2 /> Link
+          </Button>
+          <Button type="button" size="sm" variant="ghost" aria-expanded={browsing} onClick={() => setBrowsing((b) => !b)}>
+            <FolderOpen /> From Uploads
           </Button>
         </div>
         <input
@@ -101,6 +111,19 @@ export function BrollRow({ slide, folder, suggested, onChange }: Props) {
           }}
         />
       </div>
+      {browsing && (
+        <div className="@c2:pl-[100px]">
+          <StoredPicker
+            kind="broll"
+            picked={shown === UPLOAD ? uploads.stored : []}
+            onPick={(f) => {
+              uploads.addStored(f, true);
+              choose(UPLOAD);
+              setBrowsing(false);
+            }}
+          />
+        </div>
+      )}
       {shown === UPLOAD && item && (
         <div className="@c2:pl-[100px]">
           <UploadList items={uploads.items} onRemove={(k) => (uploads.remove(k), choose(NONE))} />

@@ -13,7 +13,8 @@ import { dir, newPath, partialPaths } from "@/lib/storage";
  * offset, so memory stays flat whatever the file size, and a dropped connection continues where it stopped.
  */
 
-export type UploadKind = "recording" | "broll" | "thumbnail" | "logo" | "end-screen" | "font" | "file";
+/** `canva`: a Canva download, a zip of one file per page (media/canva.ts); the only kind a zip may be. */
+export type UploadKind = "recording" | "broll" | "thumbnail" | "logo" | "end-screen" | "font" | "file" | "canva";
 export type UploadState = { id: string; name: string; mime: string; kind: UploadKind; size: number; received: number; createdAt: number };
 
 export class UploadError extends Error {
@@ -30,7 +31,8 @@ export function uploadErrorResponse(err: unknown): Response {
   return Response.json({ error: "The upload failed on the server." }, { status: 500 });
 }
 
-const KINDS: UploadKind[] = ["recording", "broll", "thumbnail", "logo", "end-screen", "font", "file"];
+const KINDS: UploadKind[] = ["recording", "broll", "thumbnail", "logo", "end-screen", "font", "file", "canva"];
+const ZIP_EXT = /\.zip$/i;
 const FONT_EXT = /\.(ttf|otf)$/i;
 const MEDIA_EXT = /\.(mp4|mov|m4v|mkv|avi|mxf|mts|m2ts|webm|wav|mp3|m4a|aac|jpe?g|png|webp|gif|heic|avif|bmp)$/i;
 
@@ -68,7 +70,9 @@ export async function startUpload(input: { name?: unknown; size?: unknown; mime?
   if (size > config.maxUploadBytes) {
     throw new UploadError(`The file is larger than the ${Math.round(config.maxUploadBytes / 1024 ** 3)} GB limit.`, 413);
   }
-  if (!allowedFile(name, mime)) throw new UploadError("Only video, audio, image and font (.ttf/.otf) files can be uploaded.", 415);
+  if (kind === "canva") {
+    if (!ZIP_EXT.test(name)) throw new UploadError("Choose the zip Canva downloads (MP4 video, “Download pages as separate files” ticked).", 415);
+  } else if (!allowedFile(name, mime)) throw new UploadError("Only video, audio, image and font (.ttf/.otf) files can be uploaded.", 415);
   if (kind === "font" && !FONT_EXT.test(name)) throw new UploadError("Fonts must be .ttf or .otf.", 415);
   const id = randomUUID();
   const { data } = await partialPaths(id);

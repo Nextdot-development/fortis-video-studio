@@ -1,5 +1,7 @@
 import { deleteEdit, getEdit, updateEdit, type Edit } from "@/lib/edits";
-import { rebuildTimeline } from "@/lib/render";
+import { planned, rebuildTimeline, warmCutout } from "@/lib/render";
+import { rangeForCuts } from "@/lib/render/cuts";
+import { cleanGuard } from "@/lib/render/guard";
 import type { MythQuestion } from "@/lib/render/myth";
 
 const EDITABLE = ["title", "hospital", "speaker", "plan", "settings"] as const;
@@ -38,11 +40,22 @@ export async function PATCH(req: Request, ctx: RouteContext<"/api/edits/[id]">) 
     const questions = cleanQuestions((body.settings as { myth?: { questions?: unknown } }).myth?.questions);
     patch.settings.myth = { ...((current.settings as { myth?: object }).myth ?? {}), questions };
   }
+  if (patch.settings && "guard" in (body.settings ?? {})) patch.settings.guard = cleanGuard((body.settings as { guard?: unknown }).guard);
+  // Words put back outside the video's start or end (Cuts tab) move it, else they would be cut again.
+  if (patch.settings && "segments" in (body.settings ?? {}) && !("range" in (body.settings ?? {}))) {
+    const { start, end } = planned({ plan: patch.plan ?? current.plan, settings: current.settings });
+    const moved = rangeForCuts(patch.settings.segments as Parameters<typeof rangeForCuts>[0], { start: start?.time ?? null, end: end?.time ?? null }, (current.settings as { range?: Parameters<typeof rangeForCuts>[2] }).range ?? null);
+    if (moved) patch.settings.range = moved.range;
+  }
+  // A start or end set by the editor is theirs: clearing the cuts later does not undo it.
+  if (patch.settings?.range && "range" in (body.settings ?? {})) patch.settings.range = { ...(patch.settings.range as object), beforeCuts: undefined };
   await updateEdit(id, patch);
   const touchesTimeline =
     "plan" in patch ||
     "speaker" in patch ||
-    (patch.settings && ["segments", "plate", "tidy", "myth"].some((k) => k in (body.settings ?? {})));
+    // The tribute names the hospital.
+    ("hospital" in patch && current.kind === "guard-honour") ||
+    (patch.settings && ["segments", "plate", "tidy", "extraFillers", "tightPauses", "myth", "range", "patient", "subtitles", "guard", "zooms", "textColours"].some((k) => k in (body.settings ?? {})));
   if (touchesTimeline) {
     try {
       await rebuildTimeline(id);
@@ -50,6 +63,8 @@ export async function PATCH(req: Request, ctx: RouteContext<"/api/edits/[id]">) 
       return Response.json({ error: (err as Error).message }, { status: 422 });
     }
   }
+  // BG cut: a new framing needs a new cut-out, started now in the background (a timeline change starts it itself).
+  else if (current.kind === "bg-cut" && "framing" in (body.settings ?? {})) warmCutout(id);
   return Response.json({ edit: await getEdit(id) });
 }
 

@@ -44,9 +44,9 @@ it.skipIf(!SRC)("makes a BG cut film", { timeout: 1_200_000 }, async () => {
   });
   await done;
   const e = (await getEdit(edit.id))!;
-  const t = e.timeline as { warnings: string[]; brolls: unknown[]; strip: unknown; phrases: { words: { text: string }[]; hero: number }[]; segments: unknown[] };
+  const t = e.timeline as { warnings: string[]; brolls: unknown[]; plate: unknown; phrases: { words: { text: string }[]; hero: number }[]; segments: unknown[] };
   console.log("warnings", t.warnings);
-  console.log("brolls", JSON.stringify(t.brolls), "strip", JSON.stringify(t.strip), "segments", JSON.stringify(t.segments));
+  console.log("brolls", JSON.stringify(t.brolls), "plate", JSON.stringify(t.plate), "segments", JSON.stringify(t.segments));
   console.log("phrases", t.phrases.slice(0, 8).map((p) => p.words.map((w, i) => (i === p.hero ? w.text.toUpperCase() : w.text)).join(" ")));
   const t0 = Date.now();
   const out = await renderEdit(edit.id, (f, m) => m && f < 0.06 && console.log(m));

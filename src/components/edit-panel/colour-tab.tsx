@@ -14,14 +14,14 @@ import { clock } from "@/lib/client/time";
 import { COLOUR_KEYS, DEFAULT_COLOUR, effectiveColour, MAX_ENHANCE, withDefaults, type Colour } from "@/lib/render/settings";
 import { cn } from "@/lib/utils";
 
-type Measured = Pick<Colour, "autoTemperature" | "autoExposure" | "autoContrast" | "autoSaturation">;
+type Measured = Pick<Colour, "autoTemperature" | "autoExposure" | "autoContrast" | "autoSaturation" | "autoBlacks">;
 
-/** What Enhance does to this shot, in words ("brighter, warmer"). */
+/** What the channel look does to this shot, in words ("deeper blacks, softer skin colour, cooler"). */
 function enhanceWords(c: Colour): string {
   const words: string[] = [];
-  if (c.autoExposure) words.push(c.autoExposure > 0 ? "brighter" : "a little darker");
-  if (c.autoContrast > 0) words.push("more contrast");
-  if (c.autoSaturation > 0) words.push("richer colour");
+  if (c.autoBlacks > 0 || c.autoContrast > 0) words.push("deeper blacks");
+  if (c.autoExposure > 0.02) words.push("brighter");
+  if (c.autoSaturation) words.push(c.autoSaturation > 0 ? "richer colour" : "softer skin colour");
   if (c.autoTemperature) words.push(c.autoTemperature > 0 ? "warmer" : "cooler");
   return words.join(", ");
 }
@@ -31,6 +31,7 @@ const SLIDERS: { key: keyof Colour; label: string; left: string; right: string; 
   { key: "exposure", label: "Exposure", left: "Darker", right: "Brighter", min: -1 },
   { key: "contrast", label: "Contrast", left: "Flatter", right: "Punchier", min: -1 },
   { key: "saturation", label: "Saturation", left: "Less colour", right: "More colour", min: -1 },
+  { key: "blacks", label: "Blacks (shadows)", left: "As recorded", right: "Deeper", min: 0 },
   { key: "smooth", label: "Smoothness (skin)", left: "Natural", right: "Smoother", min: 0 },
 ];
 
@@ -47,7 +48,7 @@ export function ColourTab({ edit, save }: Props) {
   const [t, setT] = useState(Math.min(duration / 3, 20));
   const auto = useAutosave({ value: colour, saved, save: (c) => save({ settings: { colour: c } }) });
   const graded = Object.values(effectiveColour(colour)).some((v) => Math.abs(v) > 0.001) || colour.smooth > 0;
-  const measured = !!(colour.autoExposure || colour.autoContrast || colour.autoSaturation || colour.autoTemperature);
+  const measured = !!(colour.autoExposure || colour.autoContrast || colour.autoSaturation || colour.autoTemperature || colour.autoBlacks);
   const hasRaw = !!edit.recording?.path;
   const [enhancing, setEnhancing] = useState(false);
   const [enhanceNote, setEnhanceNote] = useState<string | null>(null);
@@ -65,13 +66,13 @@ export function ColourTab({ edit, save }: Props) {
     const res = await fetch(`/api/edits/${edit.id}/enhance`, { cache: "no-store" }).catch(() => null);
     const body = res ? await res.json().catch(() => ({})) : {};
     setEnhancing(false);
-    if (!res?.ok) return setEnhanceNote(body.error ?? "Enhance could not measure the recording. Try again.");
-    const s = body.colour as Pick<Colour, "temperature" | "exposure" | "contrast" | "saturation">;
-    const auto: Measured = { autoTemperature: s.temperature, autoExposure: s.exposure, autoContrast: s.contrast, autoSaturation: s.saturation };
+    if (!res?.ok) return setEnhanceNote(body.error ?? "The recording could not be measured. Try again.");
+    const s = body.colour as Pick<Colour, "temperature" | "exposure" | "contrast" | "saturation" | "blacks">;
+    const auto: Measured = { autoTemperature: s.temperature, autoExposure: s.exposure, autoContrast: s.contrast, autoSaturation: s.saturation, autoBlacks: s.blacks ?? 0 };
     const nothing = Object.values(auto).every((v) => v === 0);
     setChecked(nothing);
     setColour((c) => ({ ...c, ...auto, enhance: nothing ? 0 : c.enhance }));
-    setEnhanceNote(nothing ? "This shot is already well exposed and balanced, so Enhance has nothing to change." : null);
+    setEnhanceNote(nothing ? "This shot already matches the channel's look, so there is nothing to change." : null);
   }
   const setEnhance = (v: number) => {
     setColour((c) => ({ ...c, enhance: v }));
@@ -127,13 +128,13 @@ export function ColourTab({ edit, save }: Props) {
             {(hasRaw || measured) && (
               <div onDoubleClick={() => setEnhance(0)} title="Double-click to reset">
                 <div className="mb-2 flex justify-between">
-                  <Label>Enhance</Label>
+                  <Label>Channel look</Label>
                   <span className="flex items-center gap-1.5 text-13 text-muted-foreground tabular-nums">
                     {enhancing && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
                     {Math.round(colour.enhance * 100)}%
                   </span>
                 </div>
-                <Slider aria-label="Enhance" min={0} max={MAX_ENHANCE} step={0.05} value={[colour.enhance]} onValueChange={([v]) => setEnhance(v)} />
+                <Slider aria-label="Channel look" min={0} max={MAX_ENHANCE} step={0.05} value={[colour.enhance]} onValueChange={([v]) => setEnhance(v)} />
                 <div className="mt-1.5 flex justify-between text-xs text-muted-foreground">
                   <span>Off</span>
                   <span>Stronger</span>
@@ -141,7 +142,10 @@ export function ColourTab({ edit, save }: Props) {
                 <p className="mt-1.5 text-xs text-muted-foreground" role="status">
                   {enhancing
                     ? "Measuring the shot…"
-                    : (enhanceNote ?? (measured ? `Corrects the shot: ${enhanceWords(colour)}.` : "Corrects exposure, contrast, colour and white balance for this shot."))}
+                    : (enhanceNote ??
+                      (measured
+                        ? `Matches the Fortis Hospitals Mumbai channel's films: ${enhanceWords(colour)}. 100% is the channel's look; the sliders below adjust it further.`
+                        : "Matches the light and colour of the Fortis Hospitals Mumbai channel's films (blacks, skin brightness and colour, white balance)."))}
                 </p>
               </div>
             )}

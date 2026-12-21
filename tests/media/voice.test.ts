@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { FFMPEG, ffmpeg } from "@/lib/media/ffmpeg";
-import { cleanVoice, deepFilterAvailable, voiceLevel, voiceTone } from "@/lib/media/voice";
+import { cleanVoice, deepFilterAvailable, matchQuestions, measureKept, ridingGains, voiceLevel, voiceTone } from "@/lib/media/voice";
 import { dir } from "@/lib/storage";
 
 /** A "voice": a 220 Hz tone with syllable-like bursts, at `amp`, over faint noise; `clicks` adds sharp peaks. */
@@ -141,4 +141,43 @@ describe("voice enhance, softness and pitch", () => {
     const score = (lag: number) => a.reduce((s, v, i) => s + (b[i + lag] !== undefined ? -Math.abs(v - b[i + lag]) : -60), 0);
     expect([-2, -1, 1, 2].every((lag) => score(0) >= score(lag))).toBe(true);
   }, 60_000);
+});
+
+describe("evening out the doctor's level (Myth vs Fact)", () => {
+  const speech = (n: number, l: number) => Array.from({ length: n }, (_, i) => (i % 25 < 20 ? l : -60));
+
+  it("raises a quiet stretch and lowers a loud one towards the rest, within its limits, and leaves the pauses out of it", () => {
+    const levels = [...speech(500, -24), ...speech(500, -30), ...speech(500, -18), ...speech(500, -45)];
+    const g = ridingGains(levels, levels.map((_, i) => i < 1500));
+    const at = (i: number) => levels[i] + g[i];
+    expect(g[750]).toBeGreaterThan(3);
+    expect(g[1250]).toBeLessThan(-1);
+    expect(Math.abs(at(1250) - at(750))).toBeLessThan(Math.abs(levels[1250] - levels[750]) - 5);
+    for (const v of g) expect(v).toBeLessThanOrEqual(6);
+    for (const v of g) expect(v).toBeGreaterThanOrEqual(-4);
+    // It glides: no step of more than 1 dB in 20 ms.
+    for (let i = 1; i < g.length; i++) expect(Math.abs(g[i] - g[i - 1])).toBeLessThan(1);
+  });
+
+  it("does nothing to silence", () => {
+    expect(ridingGains([-120, -120], [true, true])).toEqual([0, 0]);
+  });
+});
+
+describe("the question voice beside the doctor's", () => {
+  it("brings every question to the doctor's loudness, however it was recorded", { timeout: 60_000 }, async () => {
+    const d = await dir("tmp");
+    const make = async (name: string, graph: string) => {
+      const f = path.join(d, name);
+      await ffmpeg(["-f", "lavfi", "-i", graph, "-ar", "48000", "-ac", "1", f]);
+      return f;
+    };
+    const voice = await make("q.wav", "aevalsrc='if(lt(t,3),0.02,0.2)*(sin(2*PI*300*t)+sin(2*PI*6000*t))':s=48000:d=6");
+    const doctor = await make("d.wav", "aevalsrc='0.1*(sin(2*PI*300*t)+0.02*sin(2*PI*6000*t))':s=48000:d=6");
+    const pieces = [{ from: 0, to: 2.9 }, { from: 3.1, to: 6 }];
+    const chains = await matchQuestions(voice, pieces, { file: doctor, segments: [{ from: 0, to: 6 }] }, -17, 0.841);
+    for (const [i, c] of chains.entries()) expect((await measureKept(voice, [pieces[i]], c)).loudness).toBeCloseTo(-17, 0);
+    // Brighter than the doctor: softened.
+    expect(chains[0]).toMatch(/highshelf=f=3500:g=-8/);
+  });
 });

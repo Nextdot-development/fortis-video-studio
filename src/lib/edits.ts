@@ -1,8 +1,12 @@
-import { unlink } from "node:fs/promises";
+import { rm, unlink } from "node:fs/promises";
+import path from "node:path";
+import { britishPlan, britishSpeaker, britishWords } from "@/lib/british";
 import { db, json } from "@/lib/db";
 import type { Plan, Speaker } from "@/lib/plan/types";
 import type { EditKind } from "@/lib/edit-kinds";
-import { insideStorage } from "@/lib/storage";
+import type { Word } from "@/lib/media/transcribe";
+import type { NativeLanguage } from "@/lib/subtitle-language";
+import { dir, insideStorage } from "@/lib/storage";
 
 export type EditStatus = "draft" | "preparing" | "review" | "rendering" | "done" | "failed";
 
@@ -53,10 +57,15 @@ export type Recording = {
   height: number | null;
   fps: number | null;
   deleted_at: string | null;
-  analysis?: { floor: number; speech: number; peak: number; loudness: number; pauses: { start: number; end: number }[] } | null;
+  analysis?: { floor: number; speech: number; peak: number; loudness: number; pauses: { start: number; end: number }[]; others?: { start: number; end: number }[]; speakers?: { start: number; end: number; first?: number; last?: number }[] | null; speakersVersion?: number; native?: Partial<Record<NativeLanguage, Word[]>> } | null;
+  /** The files it was joined from, in order; null for recordings joined before they were kept. */
+  parts?: RecordingPart[] | null;
   /** Words spoken in the recording with their times (whisper.cpp); null until transcribed. */
-  transcript?: { text: string; start: number; end: number }[] | null;
+  transcript?: { text: string; start: number; end: number; aligned?: boolean; translated?: boolean; lang?: NativeLanguage }[] | null;
 };
+
+/** One file of a recording, kept in storage/recording-parts (or the recording itself when it is one file). */
+export type RecordingPart = { path: string; name: string; duration: number };
 
 export type EditListItem = Pick<Edit, "id" | "title" | "status" | "format" | "kind" | "hospital" | "progress" | "message" | "updated_at" | "created_at" | "film_downloaded_at"> & {
   speaker_name: string | null;
@@ -89,7 +98,16 @@ export async function getEdit(id: string): Promise<(Edit & { brolls: Broll[]; re
   const [recording] = edit.recording_id
     ? await d.query<Recording>("select * from recordings where id = $1", [edit.recording_id])
     : [];
-  return { ...edit, brolls, recording: recording ?? null };
+  // Fortis writes in British English: transcripts (whisper spells the American way) and planning text are shown and
+  // rendered in British spelling.
+  if (recording?.transcript) recording.transcript = britishWords(recording.transcript);
+  return {
+    ...edit,
+    plan: edit.plan && britishPlan(edit.plan),
+    speaker: edit.speaker && britishSpeaker(edit.speaker),
+    brolls,
+    recording: recording ?? null,
+  };
 }
 
 export async function createEdit(input: {
@@ -127,9 +145,9 @@ export async function updateEdit(id: string, patch: Partial<Edit>): Promise<void
 
 export async function createRecording(r: Omit<Recording, "id" | "deleted_at"> & { size_bytes: number; probe: unknown }): Promise<Recording> {
   const [rec] = await (await db()).query<Recording>(
-    `insert into recordings (path, original_name, size_bytes, duration, width, height, fps, probe)
-     values ($1, $2, $3, $4, $5, $6, $7, $8::text::jsonb) returning *`,
-    [r.path, r.original_name, r.size_bytes, r.duration, r.width, r.height, r.fps, json(r.probe)],
+    `insert into recordings (path, original_name, size_bytes, duration, width, height, fps, probe, parts)
+     values ($1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9::text::jsonb) returning *`,
+    [r.path, r.original_name, r.size_bytes, r.duration, r.width, r.height, r.fps, json(r.probe), json(r.parts ?? null)],
   );
   return rec;
 }
@@ -160,6 +178,16 @@ export async function releaseRecording(recordingId: string): Promise<boolean> {
   const [rec] = await d.query<Recording>("select * from recordings where id = $1 and deleted_at is null", [recordingId]);
   if (!rec) return false;
   await removeFile(rec.path);
+  // Its kept parts too (each once; a one-part recording is its own part).
+  // (A part another recording is still made of, after its parts were rearranged, stays.)
+  for (const p of new Set((rec.parts ?? []).map((x) => x.path))) {
+    if (p === rec.path) continue;
+    const [{ others }] = await d.query<{ others: number }>(
+      "select count(*)::int as others from recordings where id <> $1 and deleted_at is null and parts is not null and exists (select 1 from jsonb_array_elements(parts) e where e->>'path' = $2)",
+      [recordingId, p],
+    );
+    if (!others) await removeFile(p);
+  }
   await d.query("update recordings set deleted_at = now(), path = null where id = $1", [recordingId]);
   return true;
 }
@@ -179,6 +207,8 @@ export async function deleteEdit(id: string): Promise<void> {
   const myth = (edit.settings as { myth?: { voice?: string | null; photo?: string | null } }).myth;
   await removeFile(myth?.voice ?? null);
   await removeFile(myth?.photo ?? null);
+  // The film's pieces kept for quicker renders.
+  await rm(path.join(await dir("tmp"), "render-pieces", id), { recursive: true, force: true });
   await (await db()).query("delete from edits where id = $1", [id]);
   if (edit.recording_id) await releaseRecording(edit.recording_id);
 }

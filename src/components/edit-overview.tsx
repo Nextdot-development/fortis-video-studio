@@ -18,11 +18,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useEdit } from "@/hooks/use-edit";
 import { hospitalShortName } from "@/lib/brand/hospitals";
 import { ago } from "@/lib/client/time";
+import { useHospitals } from "@/hooks/use-hospitals";
 
 const CRUMBS = [{ label: "Edits", href: "/" }];
 
 /** One edit on its own page (the dashboard shows the same in a side sheet). */
 export function EditOverview({ id }: { id: string }) {
+  // Hospitals the Brand page added or renamed show here too.
+  useHospitals();
   const router = useRouter();
   const { edit, missing, error, reload, save, send } = useEdit(id);
 

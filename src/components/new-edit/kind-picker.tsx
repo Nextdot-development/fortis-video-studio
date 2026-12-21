@@ -1,8 +1,8 @@
 "use client";
 
 import { FormSection } from "@/components/new-edit/form-section";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { EDIT_KINDS, editKind, type EditKind } from "@/lib/edit-kinds";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { EDIT_KINDS, editKind, isTestimonial, TESTIMONIAL_KINDS, type EditKind } from "@/lib/edit-kinds";
 
 /** New edit, first field: what is being made, chosen from a dropdown. */
 export function KindPicker({ value, onPick }: { value: EditKind | null; onPick: (kind: EditKind) => void }) {
@@ -14,11 +14,20 @@ export function KindPicker({ value, onPick }: { value: EditKind | null; onPick: 
           <SelectValue placeholder="Choose what you are making">{chosen?.label ?? null}</SelectValue>
         </SelectTrigger>
         <SelectContent>
-          {EDIT_KINDS.map((k) => (
+          {EDIT_KINDS.filter((k) => !isTestimonial(k.id)).map((k) => (
             <SelectItem key={k.id} value={k.id}>
               {k.label}
             </SelectItem>
           ))}
+          {/* The four patient testimonial types together under one heading. */}
+          <SelectGroup>
+            <SelectLabel>Patient testimonial</SelectLabel>
+            {TESTIMONIAL_KINDS.map((k) => (
+              <SelectItem key={k.id} value={k.id} className="pl-5">
+                {k.short}
+              </SelectItem>
+            ))}
+          </SelectGroup>
         </SelectContent>
       </Select>
       {chosen && !chosen.template && (

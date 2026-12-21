@@ -2,28 +2,17 @@ import { unlink } from "node:fs/promises";
 import { db, json } from "@/lib/db";
 import { getEdit } from "@/lib/edits";
 import { rebuildTimeline } from "@/lib/render";
-import { DEFAULT_BROLL_FRAME, type BrollFrame } from "@/lib/render/settings";
+import { DEFAULT_BROLL_FRAME, readBrollAt, type BrollFrame } from "@/lib/render/settings";
 import { insideStorage } from "@/lib/storage";
 
 type Ctx = RouteContext<"/api/edits/[id]/brolls/[slide]">;
 
 const clamp = (v: unknown, lo: number, hi: number, d: number) => (typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
 
-type At = { from: number; to: number } | null;
-
-/** Times set by hand (raw seconds), or null for the planned times. */
-function readAt(v: unknown): At {
-  const a = v as { from?: unknown; to?: unknown } | null;
-  if (!a || typeof a.from !== "number" || typeof a.to !== "number" || !Number.isFinite(a.from) || !Number.isFinite(a.to)) return null;
-  const from = Math.max(0, Math.round(a.from * 100) / 100);
-  const to = Math.round(a.to * 100) / 100;
-  return to - from >= 0.3 ? { from, to } : null;
-}
-
 /** Saves size, position, zoom and focus for one slide's b-roll, and its times when set by hand. */
 export async function PATCH(req: Request, ctx: Ctx) {
   const { id, slide } = await ctx.params;
-  const body = ((await req.json().catch(() => ({}))) as { settings?: Partial<BrollFrame> & { at?: unknown } }).settings ?? {};
+  const body = ((await req.json().catch(() => ({}))) as { settings?: Partial<BrollFrame> & { at?: unknown; hideFaces?: unknown } }).settings ?? {};
   const d = DEFAULT_BROLL_FRAME;
   const frame: BrollFrame = {
     scale: clamp(body.scale, 0.2, 1, d.scale),
@@ -33,10 +22,17 @@ export async function PATCH(req: Request, ctx: Ctx) {
     focusX: clamp(body.focusX, 0, 1, d.focusX),
     focusY: clamp(body.focusY, 0, 1, d.focusY),
   };
-  const at = readAt(body.at);
+  const at = readBrollAt(body.at);
   const before = (await getEdit(id))?.brolls.find((b) => b.slide === Number(slide));
-  const was = readAt((before?.settings as { at?: unknown } | undefined)?.at);
-  await (await db()).query("update brolls set settings = $3::text::jsonb where edit_id = $1 and slide = $2", [id, Number(slide), json({ ...frame, at })]);
+  const was = readBrollAt((before?.settings as { at?: unknown } | undefined)?.at);
+  // Testimonial told by the doctor: whether faces in this b-roll are blurred (kept as it was when not sent).
+  const prevBlur = (before?.settings as { hideFaces?: unknown } | undefined)?.hideFaces;
+  const hideFaces = typeof body.hideFaces === "boolean" ? body.hideFaces : typeof prevBlur === "boolean" ? prevBlur : undefined;
+  await (await db()).query("update brolls set settings = $3::text::jsonb where edit_id = $1 and slide = $2", [
+    id,
+    Number(slide),
+    json({ ...frame, at, ...(hideFaces === undefined ? {} : { hideFaces }) }),
+  ]);
   // New times move the b-roll in the timeline (and the text and name plate around it).
   if (JSON.stringify(at) !== JSON.stringify(was)) await rebuildTimeline(id);
   return Response.json({ edit: await getEdit(id) });

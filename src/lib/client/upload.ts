@@ -1,5 +1,5 @@
 export type Uploaded = { upload: string; name: string };
-export type UploadKind = "recording" | "broll" | "thumbnail" | "logo" | "end-screen" | "font" | "file";
+export type UploadKind = "recording" | "broll" | "thumbnail" | "logo" | "end-screen" | "font" | "file" | "canva";
 
 const RETRIES = 5;
 /** Waits between attempts at one chunk; long enough to ride out a server restart. */

@@ -9,6 +9,8 @@ type RunOptions = {
   /** Called with the output time reached, in seconds. */
   onProgress?: (seconds: number) => void;
   signal?: AbortSignal;
+  /** Folder FFmpeg runs in, so files there can be named without their full path (keeps long commands short). */
+  cwd?: string;
 };
 
 /** Runs ffmpeg; rejects with the last lines of its log on failure. */
@@ -16,6 +18,7 @@ export function ffmpeg(args: string[], opts: RunOptions = {}): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(FFMPEG, ["-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats", ...args], {
       signal: opts.signal,
+      cwd: opts.cwd,
       windowsHide: true,
     });
     let log = "";

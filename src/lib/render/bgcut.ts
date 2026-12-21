@@ -1,48 +1,67 @@
-import { mkdir, writeFile } from "node:fs/promises";
-import path from "node:path";
+import { DEVANAGARI, visibleLength } from "@/lib/subtitle-language";
+import { BGCUT_BAND } from "./broll-frame";
 import type { Word } from "@/lib/media/transcribe";
-import type { Speaker } from "@/lib/plan/types";
-import type { Layer } from "./film";
 import { fontFor } from "./fonts";
-import { rateValue } from "./settings";
 import { advance, glyphRun, pathData, rasterSvg, type Raster } from "./text";
 import type { Segment } from "./timeline";
 
 /**
  * BG cut (from public/brand/BgCutSample.mp4, Fortis Hospital Mulund, 48 s, 25 fps): the doctor cut out of the room;
  * b-roll pictures fill the top of the frame behind the doctor and fade into the room; word-by-word captions in Times
- * New Roman; a green-ended name strip; the designed poster first. Its fonts and look are its own: nothing here is
- * shared with the other templates. See docs/house-style.md, "BG cut".
+ * New Roman; the designed poster first. Its fonts and look are its own (except the name plate: the Shorts one, as
+ * the editors asked). See docs/house-style.md, "BG cut".
  */
 export const BGCUT = {
   /** The opening poster (the edit's thumbnail) holds this long; the sample's is 4.9 s. */
   poster: 4.9,
   /** B-roll: covers the frame from the top down to `bottom`, solid to `solid`, then fading into the room. */
-  broll: { bottom: 1060, solid: 700, slideIn: 0.3 },
+  broll: { ...BGCUT_BAND, slideIn: 0.16 },
   caption: {
     baseline: 1172,
     maxWidth: 980,
-    /** The phrase's key word: Times New Roman Bold, large, yellow. */
-    hero: { size: 122, color: "#F3EF72", tracking: -0.035 },
-    /** The other words: Times New Roman, small, white. */
-    word: { size: 46, color: "#FFFFFF", tracking: -0.03 },
-    gap: 0.22,
+    /**
+     * The phrase's key word: Georgia Bold, large, yellow, set tight (the sample's heavy serif: teardrop "a", ball
+     * ends on "r" and "y"; at 120 px and −6 % its "not" is 189 px wide as in the sample, "early" 280 for 281).
+     * Its punctuation is white, at its size (sample "early.": a white full stop 17 px across).
+     */
+    hero: { size: 120, color: "#FBFF4E", tracking: -0.06 },
+    /** The other words: Times New Roman, white, set tight (sample "causes pain." 350 px wide, "most" ≈ 104: 58 px). */
+    word: { size: 58, color: "#FFFFFF", tracking: -0.05 },
+    /**
+     * Space between words, as a share of the small words' size: between small words a normal space; into the key
+     * word a little less ("most patients": 7 px); out of it almost none ("patients don't", "not true." nearly touch).
+     */
+    gap: { words: 0.16, intoHero: 0.12, outOfHero: 0.03 },
+    /**
+     * The key word's first frame (sample 8.64 s "not", 11.48 "Lumps", 16.40 "early"): smaller and half see-through,
+     * just after the words already up, which have not moved yet. The next frame it is full and the line re-centres.
+     * Other words simply appear, whole.
+     */
+    pop: { scale: 0.6, opacity: 0.5 },
+    /**
+     * In a line that starts with its key word (sample "Early stage", "Most Breast", "today, that"), each word but the
+     * last fades to a ghost once it has been said: from just after its end, over four frames, keeping its place
+     * ("Most" heard to 10.33 s, fading 10.38–10.58, faint until the line goes). Lines starting with small words stay
+     * whole ("That is not true.", "So, let me tell"). The yellow key word never fades (the editors, 2026-12-08).
+     */
+    dim: { after: 0.05, over: 0.16, to: 0.22 },
+    /**
+     * Soft shadows well below the letters, so the words stand off the white coat (sample "early.": about 9 px down,
+     * 3 px right, widely blurred, light); the small words' smaller.
+     */
+    shadow: { hero: { dx: 3, dy: 9, blur: 7, opacity: 0.65 }, word: { dx: 2, dy: 4, blur: 3.5, opacity: 0.55 } },
+    /**
+     * In time with the voice (sample 14–17 s, word starts from forced alignment): each word is up one frame before
+     * it is heard ("come" 15.40 on screen, heard 15.45); the key word starts popping two frames early, so it is full
+     * size as it is said ("early" 16.40 → heard 16.59). The line clears 0.15 s after its last word ends, so pauses
+     * are bare ("early." gone by 16.8 s, "So," at 17.9 s).
+     */
+    sync: { lead: 0.04, heroLead: 0.08, tail: 0.15 },
   },
-  strip: {
-    x1: 145, x2: 940, top: 1520, mid: 1578, bottom: 1640,
-    nameColor: "#22A65A", detailColor: "#1B1B1B", detailBar: "#E4E4E4", green: "#21A857", fold: "#147A3B",
-    name: { size: 50, baseline: 1566 },
-    details: { size: 23, baselines: [1605, 1631] },
-    /** Opens from the middle (the green ends appear, then move out), closes the same way back. */
-    open: 0.9,
-    close: 0.7,
-  },
-  /** Small Fortis logo in a white box, top right, hidden while b-roll or the poster fills the top. */
-  logo: { x: 816, y: 0, w: 264, h: 116, r: 18, pad: 14 },
 } as const;
 
 /** A caption phrase: its words (film seconds) and which one is the key word. */
-export type CaptionPhrase = { words: { text: string; start: number }[]; hero: number; end: number };
+export type CaptionPhrase = { words: { text: string; start: number; end?: number }[]; hero: number; end: number };
 
 const STOP = new Set([
   "a", "an", "the", "is", "are", "was", "be", "of", "to", "in", "on", "for", "and", "or", "it", "its", "that", "this", "these", "those", "do", "does",
@@ -60,7 +79,7 @@ export function heroWord(words: string[]): number {
   let best = 0, score = -1;
   words.forEach((w, i) => {
     const b = bare(w);
-    const s = STOP.has(b) ? b.length / 10 : b.length;
+    const s = STOP.has(b) ? b.length / 10 : DEVANAGARI.test(w) ? visibleLength(w) : b.length;
     if (s > score) [best, score] = [i, s];
   });
   return best;
@@ -79,7 +98,9 @@ export function captionPhrases(words: Word[], segments: Segment[], out: (raw: nu
   const flush = () => {
     if (!cur.length) return;
     const texts = cur.map((w) => w.text);
-    phrases.push({ words: cur.map((w) => ({ text: w.text, start: round(out(w.start)) })), hero: heroWord(texts), end: round(out(cur.at(-1)!.end)) });
+    const hero = heroWord(texts);
+    const S = C.sync;
+    phrases.push({ words: cur.map((w, i) => ({ text: w.text, start: round(out(w.start) - (i === hero ? S.heroLead : S.lead)), end: round(out(w.end)) })), hero, end: round(out(cur.at(-1)!.end)) });
     cur = [];
   };
   for (const w of kept) {
@@ -88,37 +109,152 @@ export function captionPhrases(words: Word[], segments: Segment[], out: (raw: nu
       const texts = [...cur, w].map((x) => x.text);
       const wide = phraseWidth(texts, heroWord(texts)) > C.maxWidth;
       const crosses = breaks.some((b) => out(prev.end) <= b + 0.001 && out(w.start) >= b - 0.001);
-      if (cur.length >= 3 || /[.,?!;:]$/.test(prev.text) || out(w.start) - out(prev.end) > 0.5 || wide || crosses) flush();
+      if (cur.length >= 3 || /[.,?!;:।]$/.test(prev.text) || out(w.start) - out(prev.end) > 0.5 || wide || crosses) flush();
     }
     cur.push(w);
   }
   flush();
-  // Each phrase stays until the next one starts (at most 0.6 s after its last word).
+  readable(phrases, breaks);
+  phrases.forEach((p, i) => {
+    // Words in order (a key word's earlier start never comes before the word ahead of it), the first not before the
+    // last phrase has gone.
+    const before = phrases[i - 1];
+    p.words.forEach((w, k) => {
+      const floor = k ? p.words[k - 1].start : before ? before.words.at(-1)!.start + 0.02 : 0;
+      if (w.start < floor) w.start = round(floor);
+    });
+  });
+  // Each phrase clears just after its last word, and before the next one starts.
   phrases.forEach((p, i) => {
     const next = phrases[i + 1];
-    p.end = round(Math.min(p.end + 0.6, next ? next.words[0].start : Infinity, ...breaks.filter((b) => b > p.words[0].start + 0.01)));
+    const cap = Math.min(next ? next.words[0].start : Infinity, ...breaks.filter((b) => b > p.words[0].start + 0.01));
+    p.end = round(Math.min(cap, Math.max(p.words.at(-1)!.start + 0.1, p.end + C.sync.tail)));
   });
   return phrases;
+}
+
+/**
+ * Readable without falling behind the voice, from the sample (8–20 s): fast speech is shown as longer phrases of up
+ * to four words ("That is the reason", "most patients don't", "So, let me"), so a phrase is up for about 0.8 s, never
+ * one joined across a full stop. No word ever waits: each comes in as it is said (an earlier version held phrases
+ * back up to 0.35 s; the editors asked for the words in time with the doctor).
+ */
+export const READABLE = { minShow: 0.8, maxWords: 4 } as const;
+
+/** Makes fast stretches readable (READABLE): joins phrases that would be up too briefly. */
+function readable(phrases: CaptionPhrase[], breaks: number[]) {
+  const R = READABLE;
+  const start = (p: CaptionPhrase) => p.words[0].start;
+  const crossesBreak = (a: CaptionPhrase, b: CaptionPhrase) => breaks.some((x) => a.end <= x + 0.001 && start(b) >= x - 0.001);
+  // 1. Join: a phrase shown for too short a time takes in the next one.
+  for (let i = 0; i < phrases.length - 1; ) {
+    const p = phrases[i], next = phrases[i + 1];
+    const shown = start(next) - start(p);
+    const texts = [...p.words, ...next.words].map((w) => w.text);
+    const canJoin =
+      shown < R.minShow &&
+      texts.length <= R.maxWords &&
+      !/[.?!।]$/.test(p.words.at(-1)!.text) &&
+      !crossesBreak(p, next) &&
+      phraseWidth(texts, heroWord(texts)) <= BGCUT.caption.maxWidth;
+    if (!canJoin) {
+      i++;
+      continue;
+    }
+    // The joined phrase's key word may change: its lead goes with it (the old key word loses its extra frame).
+    const hero = heroWord(texts);
+    const S = BGCUT.caption.sync;
+    const words = [...p.words, ...next.words].map((w, k) => {
+      const was = k < p.words.length ? k === p.hero : k - p.words.length === next.hero;
+      return { ...w, start: round(w.start + (was ? S.heroLead : S.lead) - (k === hero ? S.heroLead : S.lead)) };
+    });
+    phrases.splice(i, 2, { words, hero, end: next.end });
+  }
+}
+
+/** One look of a phrase on screen: from `start` to `end`, its first `shown` words, whether the newest (the key word) is
+ * on its pop-in frame, and each shown word's opacity. */
+export type PhraseState = { start: number; end: number; shown: number; pop: boolean; alpha: number[] };
+
+/** Whether a phrase's said words fade to ghosts (BGCUT.caption.dim): when it starts with its key word. */
+export const dimsWords = (p: CaptionPhrase) => p.hero === 0 && p.words.length > 1;
+
+/**
+ * Every look a phrase takes, in order (`frame` seconds a frame), as in the sample: each word comes in whole at its
+ * start and the line re-centres at once; the key word has one small, faint frame first; in lines that start with the
+ * key word, said words fade to ghosts; the line goes all at once. Looks under half a frame are dropped.
+ */
+export function phraseStates(p: CaptionPhrase, frame: number): PhraseState[] {
+  const { dim } = BGCUT.caption;
+  const appear = p.words.map((w) => w.start);
+  const popEnd = round(appear[p.hero] + frame);
+  const times = new Set<number>([...appear, p.end, popEnd]);
+  const fades = dimsWords(p)
+    ? p.words.slice(0, -1).flatMap((w, i) => (w.end === undefined || i === p.hero ? [] : [{ i, from: round(Math.max(w.end + dim.after, appear[i + 1] ?? 0)) }]))
+    : [];
+  const steps = Math.ceil(dim.over / frame - 1e-6);
+  for (const f of fades) for (let k = 0; k <= steps; k++) times.add(round(f.from + k * frame));
+  const at = [...times].filter((t) => t >= appear[0] - 1e-6 && t <= p.end + 1e-6).sort((a, b) => a - b);
+  const look = (t: number) => {
+    const shown = appear.filter((a) => a <= t + 1e-6).length;
+    const popping = shown - 1 === p.hero && t < popEnd - 1e-6;
+    const alpha = p.words.slice(0, shown).map((_, i) => {
+      const f = fades.find((x) => x.i === i);
+      if (!f || t < f.from - 1e-6) return 1;
+      const k = Math.min(1, Math.round((t - f.from) / frame + 1) / (steps || 1));
+      return round(1 - (1 - dim.to) * k);
+    });
+    return { shown, pop: popping, alpha };
+  };
+  const out: PhraseState[] = [];
+  for (let i = 0; i < at.length - 1; i++) {
+    const [start, end] = [at[i], at[i + 1]];
+    if (end - start < frame / 2) continue;
+    const l = look(start);
+    if (!l.shown) continue;
+    const last = out.at(-1);
+    const same = last && last.shown === l.shown && last.pop === l.pop && last.alpha.join() === l.alpha.join();
+    if (last && same && Math.abs(last.end - start) < 1e-6) last.end = end;
+    else out.push({ start, end, ...l });
+  }
+  return out;
 }
 
 const sizeOf = (hero: boolean) => (hero ? BGCUT.caption.hero : BGCUT.caption.word);
 const fontOf = (hero: boolean) => fontFor(hero ? "bgCutWord" : "bgCutText").font;
 
-/** Width of one word with the sample's tight letter spacing. */
-function wordWidth(text: string, hero: boolean): number {
+/** Width of a run of letters in one style, with the sample's tight letter spacing. */
+function runWidth(text: string, hero: boolean): number {
   const s = sizeOf(hero);
+  // Joined letters (Hindi, Marathi) take no letter spacing.
+  if (DEVANAGARI.test(text)) return advance(fontOf(hero), text, s.size);
   return advance(fontOf(hero), text, s.size) + s.tracking * s.size * Math.max(0, Array.from(text).length - 1);
 }
 
-export function phraseWidth(texts: string[], hero: number): number {
-  const gap = BGCUT.caption.gap * BGCUT.caption.word.size;
-  return texts.reduce((w, t, i) => w + wordWidth(t, i === hero), 0) + gap * Math.max(0, texts.length - 1);
+/** The key word's letters and its trailing punctuation, which is drawn white ("early" + "."). */
+const heroParts = (text: string): [string, string] => {
+  const m = /^(.*?[^.,!?;:…"'”’)।]?)([.,!?;:…"'”’)।]*)$/u.exec(text);
+  return m && m[1] ? [m[1], m[2]] : [text, ""];
+};
+
+/** Width of one word, in its style (the key word's punctuation is at its size, only white). */
+const wordWidth = (text: string, hero: boolean): number => runWidth(text, hero);
+
+/** The space before word `i` of a phrase whose key word is `hero`. */
+function gapBefore(i: number, hero: number): number {
+  const g = BGCUT.caption.gap;
+  return (i === hero ? g.intoHero : i - 1 === hero ? g.outOfHero : g.words) * BGCUT.caption.word.size;
 }
 
-/** One word as outlines, letter by letter with the tight spacing. */
+export function phraseWidth(texts: string[], hero: number): number {
+  return texts.reduce((w, t, i) => w + wordWidth(t, i === hero) + (i ? gapBefore(i, hero) : 0), 0);
+}
+
+/** A run of letters in one style as outlines, letter by letter with the tight spacing. */
 function wordPath(text: string, hero: boolean, x: number, baseline: number): string {
   const s = sizeOf(hero);
   const font = fontOf(hero);
+  if (DEVANAGARI.test(text)) return pathData(glyphRun(font, text, x, baseline, s.size).path);
   let at = x;
   const parts: string[] = [];
   for (const ch of Array.from(text)) {
@@ -128,101 +264,65 @@ function wordPath(text: string, hero: boolean, x: number, baseline: number): str
   return parts.join("");
 }
 
+/** Where each of the phrase's first `shown` words starts and how wide it is, the line centred on the frame (it
+ * re-centres as each word arrives: "That", then "That is", then "That is NOT true."). */
+export function phraseLayout(texts: string[], hero: number, shown: number): { text: string; big: boolean; x: number; width: number }[] {
+  const visible = texts.slice(0, shown);
+  const h = hero < shown ? hero : -1;
+  let x = 540 - phraseWidth(visible, h) / 2;
+  return visible.map((text, i) => {
+    if (i) x += gapBefore(i, h);
+    const big = i === hero;
+    const width = wordWidth(text, big);
+    const at = { text, big, x, width };
+    x += width;
+    return at;
+  });
+}
+
 /**
- * The phrase with its first `shown` words, centred as the whole phrase will be (words never move as more appear).
- * A soft dark shadow keeps the white words readable over the white coat.
+ * The phrase's first `shown` words as one picture. `pop`: the newest word (the key word) is on its first frame, drawn
+ * small and faint just after the words before it, which stay where they were. `alpha`: each word's opacity (ghosts).
  */
-export function phraseRaster(texts: string[], hero: number, shown: number): Raster {
+export function phraseRaster(texts: string[], hero: number, shown: number, look: { pop?: boolean; alpha?: number[] } = {}): Raster {
   const C = BGCUT.caption;
-  const gap = C.gap * C.word.size;
-  let x = 540 - phraseWidth(texts, hero) / 2;
-  const paths: string[] = [];
-  texts.forEach((t, i) => {
-    if (i < shown) paths.push(`<path d="${wordPath(t, i === hero, x, C.baseline)}" fill="${sizeOf(i === hero).color}"/>`);
-    x += wordWidth(t, i === hero) + gap;
-  });
-  const top = C.baseline - C.hero.size * 0.85;
-  return rasterSvg(
-    `<defs><filter id="sh" x="-10%" y="-30%" width="120%" height="160%"><feDropShadow dx="0" dy="3" stdDeviation="5" flood-color="#000" flood-opacity="0.55"/></filter></defs><g filter="url(#sh)">${paths.join("")}</g>`,
-    { x1: 30, y1: top - 10, x2: 1050, y2: C.baseline + C.hero.size * 0.3 + 14 },
-  );
-}
-
-/** The name strip's look at `t` seconds of a strip shown for `length` seconds. */
-export function stripState(t: number, length: number) {
-  const S = BGCUT.strip;
-  const ease = (x: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, x)), 3);
-  // Opening (sample, 14.2 s): the green ends grow at the middle (first third), then travel out to the bar's ends.
-  // Closing (sample, 19.8 s): the ends travel back in, then shrink away.
-  const growFor = S.open / 3, closeIn = S.close * (5 / 7);
-  const end = length - S.close;
-  const grow = Math.min(ease(t / growFor), t > length - (S.close - closeIn) ? 1 - ease((t - (length - (S.close - closeIn))) / (S.close - closeIn)) : 1);
-  const spread = Math.min(ease((t - growFor) / (S.open - growFor)), t > end ? 1 - ease((t - end) / closeIn) : 1);
-  return { grow: round(grow), spread: round(spread) };
-}
-
-function stripSvg(t: number, length: number, speaker: Speaker): string {
-  const S = BGCUT.strip;
-  const { grow, spread } = stripState(t, length);
-  if (grow <= 0.001) return "";
-  const cx = (S.x1 + S.x2) / 2;
-  const half = 20 + ((S.x2 - S.x1) / 2 - 20) * spread;
-  const L = cx - half, R = cx + half;
-  const h = (S.bottom - S.top) * grow;
-  const top = S.top + (S.bottom - S.top - h) / 2;
-  const bottom = top + h;
-  const midY = (top + bottom) / 2;
-  const nameFont = fontFor("bgCutName").font;
-  const detFont = fontFor("bgCutDetails").font;
-  const name = (speaker.name ?? "").trim();
-  const lines = [speaker.designation, speaker.organisation].map((l) => l?.trim()).filter((l): l is string => !!l);
-  const text: string[] = [];
-  if (name) {
-    let size: number = S.name.size;
-    while (advance(nameFont, name, size) > S.x2 - S.x1 - 40 && size > 30) size -= 1;
-    text.push(`<path d="${pathData(glyphRun(nameFont, name, cx - advance(nameFont, name, size) / 2, S.name.baseline, size).path)}" fill="${S.nameColor}"/>`);
+  const popping = !!look.pop && hero === shown - 1;
+  const placed = popping ? phraseLayout(texts, hero, shown - 1) : phraseLayout(texts, hero, shown);
+  if (popping) {
+    const width = wordWidth(texts[hero], true);
+    const prev = placed.at(-1);
+    const w = width * C.pop.scale;
+    const x = prev ? prev.x + prev.width + gapBefore(hero, hero) : 540 - w / 2;
+    placed.push({ text: texts[hero], big: true, x, width });
   }
-  lines.slice(0, 2).forEach((l, i) => {
-    let size: number = S.details.size;
-    while (advance(detFont, l, size) > S.x2 - S.x1 - 40 && size > 16) size -= 1;
-    text.push(`<path d="${pathData(glyphRun(detFont, l, cx - advance(detFont, l, size) / 2, S.details.baselines[i], size).path)}" fill="${S.detailColor}"/>`);
-  });
-  // Ribbon ends: a "<" on the left and a ">" on the right, each with a darker fold where it meets the bar.
-  const end = (x: number, dir: -1 | 1) =>
-    `<polygon points="${[[x, top], [x + dir * 26, top], [x + dir * 52, midY], [x + dir * 26, bottom], [x, bottom]].map((p) => p.map((v) => v.toFixed(1)).join(",")).join(" ")}" fill="${S.green}"/>` +
-    `<polygon points="${[[x, top], [x - dir * 10, top + h * 0.08], [x, top + h * 0.16]].map((p) => p.map((v) => v.toFixed(1)).join(",")).join(" ")}" fill="${S.fold}"/>`;
-  return (
-    `<defs><clipPath id="bar"><rect x="${L.toFixed(1)}" y="${top.toFixed(1)}" width="${(R - L).toFixed(1)}" height="${h.toFixed(1)}"/></clipPath></defs>` +
-    `<g clip-path="url(#bar)"><rect x="${S.x1}" y="${S.top}" width="${S.x2 - S.x1}" height="${S.mid - S.top}" fill="#FFFFFF"/>` +
-    `<rect x="${S.x1}" y="${S.mid}" width="${S.x2 - S.x1}" height="${S.bottom - S.mid}" fill="${S.detailBar}"/>${text.join("")}</g>` +
-    end(L, -1) +
-    end(R, 1)
-  );
-}
-
-/** The name strip as a film layer: a PNG sequence over the strip's area, drawn once per distinct frame. */
-export async function stripLayer(opts: { speaker: Speaker; start: number; end: number; fps: string; dir: string }): Promise<Layer> {
-  const S = BGCUT.strip;
-  const rate = rateValue(opts.fps);
-  const length = opts.end - opts.start;
-  const frames = Math.ceil(length * rate);
-  const area = { x1: S.x1 - 70, y1: S.top - 4, x2: S.x2 + 70, y2: S.bottom + 4 };
-  await mkdir(opts.dir, { recursive: true });
-  const drawn = new Map<string, Buffer>();
-  let left = 0, top = 0;
-  for (let i = 0; i < frames; i++) {
-    const svg = stripSvg(i / rate, length, opts.speaker);
-    let png = drawn.get(svg);
-    if (!png) {
-      const r = rasterSvg(svg, area);
-      png = r.png;
-      left = r.left;
-      top = r.top;
-      drawn.set(svg, png);
+  const paths = placed.map(({ text, big, x }, i) => {
+    let g: string;
+    if (!big) g = `<path d="${wordPath(text, false, x, C.baseline)}" fill="${C.word.color}" filter="url(#shw)"/>`;
+    else {
+      // The key word large and yellow; its punctuation white, at its size, just after it.
+      const [core, tail] = heroParts(text);
+      const coreW = runWidth(core, true);
+      g =
+        `<path d="${wordPath(core, true, x, C.baseline)}" fill="${C.hero.color}" filter="url(#shh)"/>` +
+        (tail ? `<path d="${wordPath(tail, true, x + coreW + C.hero.tracking * C.hero.size, C.baseline)}" fill="${C.word.color}" filter="url(#shh)"/>` : "");
     }
-    await writeFile(path.join(opts.dir, `${String(i).padStart(5, "0")}.png`), png);
-  }
-  return { input: ["-framerate", opts.fps, "-i", path.join(opts.dir, "%05d.png")], chain: "format=rgba", x: String(left), y: String(top), start: opts.start, end: opts.end };
+    let opacity = look.alpha?.[i] ?? 1;
+    if (popping && i === hero) {
+      opacity *= C.pop.opacity;
+      const s = C.pop.scale.toFixed(3);
+      g = `<g transform="translate(${x.toFixed(1)} ${C.baseline}) scale(${s}) translate(-${x.toFixed(1)} -${C.baseline})">${g}</g>`;
+    }
+    return opacity < 1 ? `<g opacity="${opacity.toFixed(2)}">${g}</g>` : g;
+  });
+  const top = C.baseline - C.hero.size * 0.95;
+  const shadow = (id: string, s: { dx: number; dy: number; blur: number; opacity: number }) =>
+    `<filter id="${id}" x="-20%" y="-40%" width="140%" height="190%"><feDropShadow dx="${s.dx}" dy="${s.dy}" stdDeviation="${s.blur}" flood-color="#000" flood-opacity="${s.opacity}"/></filter>`;
+  return rasterSvg(`<defs>${shadow("shh", C.shadow.hero)}${shadow("shw", C.shadow.word)}</defs>${paths.join("")}`, {
+    x1: 10,
+    y1: top - 20,
+    x2: 1070,
+    y2: C.baseline + C.hero.size * 0.32 + 40,
+  });
 }
 
 /** The b-roll's mask: white (shown) from the top to `solid`, fading to black (the room) at `bottom`. */
@@ -234,27 +334,6 @@ export function brollFadeRaster(): Raster {
       `<rect width="1080" height="${B.bottom}" fill="url(#f)"/>`,
     { x1: 2, y1: 2, x2: 1078, y2: B.bottom - 2 },
   );
-}
-
-/** BG cut's corner logo: the hospital's logo in a small white box at the top right, its lower-left corner rounded. */
-export async function bgcutLogo(hospital: string, workDir: string): Promise<{ file: string; x: number; y: number }> {
-  const { brandFile, manifest } = await import("@/lib/brand/assets");
-  const { readFile } = await import("node:fs/promises");
-  const L = BGCUT.logo;
-  const rel = (await manifest()).hospitals[hospital]?.logo;
-  if (!rel) throw new Error(`No logo for ${hospital}. Run \`npm run brand:import\`.`);
-  const ext = path.extname(rel).toLowerCase();
-  const href = `data:image/${ext === ".png" ? "png" : "jpeg"};base64,${(await readFile(brandFile(rel))).toString("base64")}`;
-  const { x, y, w, h, r, pad } = L;
-  const box = `M${x},${y} H${x + w} V${y + h} H${x + r} Q${x},${y + h} ${x},${y + h - r} Z`;
-  const raster = rasterSvg(
-    `<path d="${box}" fill="#FFFFFF"/><image href="${href}" x="${x + pad}" y="${y + pad / 2}" width="${w - 2 * pad}" height="${h - pad}" preserveAspectRatio="xMidYMid meet"/>`,
-    { x1: x + 2, y1: y + 2, x2: x + w - 2, y2: y + h - 2 },
-  );
-  await mkdir(workDir, { recursive: true });
-  const file = path.join(workDir, "bgcut-logo.png");
-  await writeFile(file, raster.png);
-  return { file, x: raster.left, y: raster.top };
 }
 
 const round = (n: number) => Math.round(n * 1000) / 1000;

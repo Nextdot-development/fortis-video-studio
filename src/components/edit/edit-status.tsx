@@ -1,3 +1,4 @@
+import { isGuard, isPatientSpeaks } from "@/lib/edit-kinds";
 import { Loader2 } from "lucide-react";
 import { Alert } from "@/components/ui/alert";
 import { Progress } from "@/components/ui/progress";
@@ -26,5 +27,5 @@ export function EditStatus({ edit }: { edit: FullEdit }) {
 /** "Dr Name, Designation · Hospital · 5 h ago" */
 export function editMeta(edit: FullEdit, hospital: string | null, age: string) {
   const who = [edit.speaker.name, edit.speaker.designation].filter(Boolean).join(", ");
-  return [who || "No doctor named yet", hospital, `updated ${age}`].filter(Boolean).join(" · ");
+  return [who || (isGuard(edit.kind) ? null : isPatientSpeaks(edit.kind) ? "No patient named yet" : "No doctor named yet"), hospital, `updated ${age}`].filter(Boolean).join(" · ");
 }

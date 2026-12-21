@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { editKind } from "@/lib/edit-kinds";
+import { editKind, isGuard, isPatientSpeaks } from "@/lib/edit-kinds";
 import { EditActionsMenu } from "@/components/edits/edit-actions-menu";
 import { StatusBadge } from "@/components/status-badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -9,6 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { hospitalShortName } from "@/lib/brand/hospitals";
 import { clock } from "@/lib/client/time";
 import type { EditListItem } from "@/lib/edits";
+import { useHospitals } from "@/hooks/use-hospitals";
 
 const when = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -18,7 +19,7 @@ const minor = "hidden @c3:table-cell";
 function subLine(e: EditListItem) {
   if (e.status === "failed" && e.message) return <span className="text-destructive-hover">{e.message}</span>;
   if (e.status === "preparing" && e.message) return e.message;
-  return e.speaker_name ?? "No doctor named yet";
+  return e.speaker_name ?? (isGuard(e.kind) ? (e.hospital ? hospitalShortName(e.hospital) : "No hospital chosen yet") : isPatientSpeaks(e.kind) ? "No patient named yet" : "No doctor named yet");
 }
 
 function length(e: EditListItem) {
@@ -27,9 +28,11 @@ function length(e: EditListItem) {
   return e.final_duration === null ? from : `${from} → ${clock(e.final_duration, false)}`;
 }
 
-type Props = { edits: EditListItem[] | null; onOpen: (id: string) => void; onDelete: (id: string) => Promise<boolean> };
+type Props = { edits: EditListItem[] | null; onOpen: (id: string) => void; onDelete: (id: string) => Promise<boolean>; onRenamed?: () => void };
 
-export function EditsTable({ edits, onOpen, onDelete }: Props) {
+export function EditsTable({ edits, onOpen, onDelete, onRenamed }: Props) {
+  // Hospitals the Brand page added or renamed show here too.
+  useHospitals();
   return (
     <Table>
       <TableHeader>
@@ -94,7 +97,7 @@ export function EditsTable({ edits, onOpen, onDelete }: Props) {
                 <TableCell className="text-right whitespace-nowrap tabular-nums">{length(e)}</TableCell>
                 <TableCell className={`${minor} text-right whitespace-nowrap text-muted-foreground tabular-nums`}>{when(e.updated_at)}</TableCell>
                 <TableCell className="w-12 text-right">
-                  <EditActionsMenu edit={e} onDelete={onDelete} />
+                  <EditActionsMenu edit={e} onDelete={onDelete} onRenamed={onRenamed} />
                 </TableCell>
               </TableRow>
             ))}

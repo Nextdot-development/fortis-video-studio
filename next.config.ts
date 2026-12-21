@@ -23,6 +23,7 @@ const nextConfig: NextConfig = {
     "opentype.js",
     "@resvg/resvg-js",
     "onnxruntime-node",
+    "harfbuzzjs",
   ],
   turbopack: {
     rules: {

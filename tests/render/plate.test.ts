@@ -3,7 +3,8 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ffmpeg } from "@/lib/media/ffmpeg";
-import { plateLayer, plateState, plateText } from "@/lib/render/plate";
+import { PLACE, plateLayer, plateLayout, plateState, plateText } from "@/lib/render/plate";
+import { fontFor } from "@/lib/render/fonts";
 import { tempDir } from "../helpers/clips";
 
 describe("name plate animation", () => {
@@ -98,4 +99,32 @@ describe.skipIf(!existsSync("storage/brand/manifest.json"))("name plate against 
     f.push(`${at.map((_, i) => `[s${i}]`).join("")}vstack=${n}[a];${at.map((_, i) => `[u${i}]`).join("")}vstack=${n}[b];[a][b]hstack`);
     await ffmpeg([...inputs, ...ours, "-filter_complex", f.join(";"), "-frames:v", "1", "storage/compare/plate-side-by-side.png"]);
   }, 300_000);
+});
+
+describe("details that are too long for the frame", () => {
+  const font = () => fontFor("shortDetails").font;
+  const long = { name: "Dr Aditya Nanavati", designation: "Director- Multi-organ Transplant & Hepato-biliary Surgery", regNo: "2010041036", organisation: "Fortis Hospital, Mulund" };
+
+  it("splits the designation in two and keeps the plate inside the Short", () => {
+    const l = plateLayout(font(), plateText(long).lines, "short");
+    expect(l.lines).toEqual(["Director- Multi-organ Transplant", "& Hepato-biliary Surgery", "Reg. No: 2010041036", "Fortis Hospital, Mulund"]);
+    // The plate's right point, in film pixels, stays inside the 1080 px frame.
+    expect(l.right * PLACE.short.scale + PLACE.short.x).toBeLessThanOrEqual(1080 - 20);
+    // Four lines stay between the name bar (482) and the underline (623).
+    expect(l.firstBaseline - l.size * 0.75).toBeGreaterThan(482);
+    expect(l.firstBaseline + 3 * l.pitch + l.size * 0.25).toBeLessThan(623);
+  });
+
+  it("leaves short details as measured from the samples", () => {
+    const l = plateLayout(font(), plateText({ name: "Dr Vivek Mahajan", designation: "Consultant - Interventional Cardiology", regNo: "2004031683", organisation: "Fortis Hospital, Kalyan" }).lines, "short");
+    expect(l.lines).toHaveLength(3);
+    expect([l.size, l.firstBaseline, l.pitch]).toEqual([27, 527, 30]);
+  });
+
+  it("never goes past the frame, even with very long lines", () => {
+    for (const format of ["short", "long"] as const) {
+      const l = plateLayout(font(), ["Senior Consultant and Head of Department of Paediatric Cardiothoracic and Vascular Surgery Services", "x".repeat(10), "Hiranandani Hospital, Vashi – A Fortis Network Hospital, Navi Mumbai, Maharashtra"], format);
+      expect(l.right * PLACE[format].scale + PLACE[format].x).toBeLessThanOrEqual((format === "short" ? 1080 : 1920) - 20);
+    }
+  });
 });

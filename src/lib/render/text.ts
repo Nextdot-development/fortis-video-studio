@@ -1,5 +1,7 @@
 import { Resvg } from "@resvg/resvg-js";
 import opentype from "opentype.js";
+import { DEVANAGARI } from "@/lib/subtitle-language";
+import { shapeDevanagari } from "./devanagari";
 
 export type Span = { text: string; color: string };
 export type TextLine = { spans: Span[]; x: number; baseline: number };
@@ -10,6 +12,7 @@ export type Raster = { png: Buffer; left: number; top: number; width: number; he
  * Bebas Neue), and one NaN makes the rasteriser drop the rest of the line. Kerning is used when it is a number.
  */
 export function glyphRun(font: opentype.Font, text: string, x: number, y: number, size: number): { path: opentype.Path; advance: number } {
+  if (DEVANAGARI.test(text)) return mixedRun(font, text, x, y, size);
   const scale = size / font.unitsPerEm;
   // One glyph per character, no substitutions: opentype.js's substitution step can corrupt outlines (NaN).
   const glyphs = Array.from(text).map((ch) => font.charToGlyph(ch));
@@ -28,6 +31,20 @@ export function glyphRun(font: opentype.Font, text: string, x: number, y: number
     }
     cx += step;
   });
+  return { path, advance: cx - x };
+}
+
+/** Text with Hindi or Marathi in it: those stretches shaped (devanagari.ts) in the font's weight, the rest as usual. */
+function mixedRun(font: opentype.Font, text: string, x: number, y: number, size: number): { path: opentype.Path; advance: number } {
+  const weight = (font.tables.os2 as { usWeightClass?: number } | undefined)?.usWeightClass ?? 400;
+  const path = new opentype.Path();
+  let cx = x;
+  for (const part of text.split(/([\u0900-\u097F\u200C\u200D]+(?:\s+[\u0900-\u097F\u200C\u200D]+)*)/)) {
+    if (!part) continue;
+    const run = DEVANAGARI.test(part) ? shapeDevanagari(part, weight, cx, y, size) : glyphRun(font, part, cx, y, size);
+    path.extend(run.path);
+    cx += run.advance;
+  }
   return { path, advance: cx - x };
 }
 

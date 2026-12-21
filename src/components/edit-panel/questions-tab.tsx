@@ -1,20 +1,26 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { ImagePlus, Loader2, Mic, Plus, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { FileText, ImagePlus, Loader2, Mic, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { AutosaveBar } from "@/components/autosave-bar";
 import { TimeField } from "@/components/edit-panel/block-editor";
+import { SubtitlesCard } from "@/components/edit-panel/subtitles-card";
+import { TranscriptCard } from "@/components/edit-panel/transcript-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { useInstantToggle } from "@/hooks/use-instant-toggle";
 import type { FullEdit } from "@/hooks/use-edit";
 import { useAutosave } from "@/hooks/use-autosave";
 import { useFileUploads } from "@/hooks/use-file-uploads";
 import { clock } from "@/lib/client/time";
 import type { Edit } from "@/lib/edits";
-import type { MythCard, MythQuestion } from "@/lib/render/myth";
+import { mythsFromPlan, type MythCard, type MythQuestion } from "@/lib/render/myth";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import type { Timeline } from "@/lib/render/timeline";
 
 type Props = { edit: FullEdit; save: (patch: Partial<Edit>) => Promise<true | string>; onChanged: () => void };
@@ -29,10 +35,14 @@ const questionsOf = (rows: Row[]): MythQuestion[] =>
 
 /** Myth vs Fact: the myths on the question cards, where each answer is in the recording, the question voice and the photo. */
 export function QuestionsTab({ edit, save, onChanged }: Props) {
-  const stored = ((edit.settings as { myth?: { questions?: MythQuestion[] } }).myth?.questions ?? []).map((q) => ({ text: q.text, answer: q.answer ?? null }));
-  const [rows, setRows] = useState<Row[]>(() => rowsOf(stored));
-  const timeline = edit.timeline as Timeline | null;
   const duration = edit.recording?.duration ?? 0;
+  // Answer times from the planning sheet may run "to the end": shown and kept within the recording.
+  const within = (a: MythQuestion["answer"]) => (a && duration > 0 ? { from: Math.min(a.from, duration), to: Math.min(a.to, duration) } : (a ?? null));
+  const stored = ((edit.settings as { myth?: { questions?: MythQuestion[] } }).myth?.questions ?? []).map((q) => ({ text: q.text, answer: within(q.answer) }));
+  const [rows, setRows] = useState<Row[]>(() => rowsOf(stored));
+  const [confirmPlan, setConfirmPlan] = useState(false);
+  const planned = mythsFromPlan(edit.plan, edit.recording?.transcript);
+  const timeline = edit.timeline as Timeline | null;
   // What the film uses now, per question (by position among the questions that have text).
   const cards = new Map(
     (timeline?.myth?.cards ?? []).flatMap((c) => (c.kind === "question" ? [[c.index, c] as const] : [])) as [number, Extract<MythCard, { kind: "question" }>][],
@@ -56,15 +66,29 @@ export function QuestionsTab({ edit, save, onChanged }: Props) {
   let shown = -1;
   return (
     <div className="flex flex-col gap-6">
+      <SubtitlesCard edit={edit} save={save} />
       <Card>
         <CardHeader>
           <CardTitle>Myths</CardTitle>
-          <CardAction>
+          <CardAction className="flex gap-2">
+            {planned.length > 0 && (
+              <Button type="button" variant="ghost" size="sm" onClick={() => setConfirmPlan(true)}>
+                <FileText /> Use the planning sheet
+              </Button>
+            )}
             <Button type="button" variant="outline" size="sm" onClick={() => setRows((rs) => [...rs, { key: nextKey++, text: "", answer: null }])}>
               <Plus /> Add myth
             </Button>
           </CardAction>
         </CardHeader>
+        <ConfirmDialog
+          open={confirmPlan}
+          title="Use the myths in the planning sheet?"
+          description={`The ${planned.length} myths in the planning sheet replace these, each with its answer where the sheet puts it.`}
+          confirmLabel="Use the planning sheet"
+          onClose={() => setConfirmPlan(false)}
+          onConfirm={() => setRows(rowsOf(planned.map((q) => ({ text: q.text, answer: within(q.answer) }))))}
+        />
         <CardContent className="flex flex-col gap-5">
           <p className="text-13 text-muted-foreground">
             Each myth gets a question card, then the doctor&apos;s answer. Answers are found in the recording where the doctor reads the myth; when one
@@ -113,20 +137,22 @@ export function QuestionsTab({ edit, save, onChanged }: Props) {
           {!rows.length && <p className="text-13 text-muted-foreground">No myths yet. Add one for each question card.</p>}
         </CardContent>
       </Card>
-      <MythFilesCard edit={edit} onChanged={onChanged} />
+      {(edit.settings as { subtitles?: boolean }).subtitles !== false && <TranscriptCard edit={edit} onChanged={onChanged} />}
+      <MythFilesCard edit={edit} save={save} onChanged={onChanged} />
       <AutosaveBar state={auto} rendered={edit.status === "done"} resetLabel="Undo my changes" onReset={() => setRows(rowsOf(stored))} />
     </div>
   );
 }
 
 /** The question voice and the doctor's photo: each played or shown, replaced or removed. */
-function MythFilesCard({ edit, onChanged }: { edit: FullEdit; onChanged: () => void }) {
+function MythFilesCard({ edit, save, onChanged }: Props) {
+  const [clip, setClip] = useInstantToggle((edit.settings as { introClip?: boolean }).introClip !== false, useCallback((v: boolean) => save({ settings: { introClip: v } }), [save]));
   const myth = (edit.settings as { myth?: { voice?: string | null; photo?: string | null } }).myth;
   const v = encodeURIComponent(edit.updated_at);
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Question voice and photo</CardTitle>
+        <CardTitle>Question voice and intro</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-5">
         <MythFileRow
@@ -140,18 +166,27 @@ function MythFilesCard({ edit, onChanged }: { edit: FullEdit; onChanged: () => v
         >
           <audio controls preload="none" src={`/api/edits/${edit.id}/myth?file=voice&v=${v}`} className="w-full max-w-md" />
         </MythFileRow>
-        <MythFileRow
-          edit={edit}
-          which="photo"
-          has={!!myth?.photo}
-          accept="image/jpeg,image/png,image/webp"
-          title="Doctor's photo"
-          empty="No photo: the intro card uses a frame of the recording. A portrait photo with the face in the upper middle looks best."
-          onChanged={onChanged}
-        >
-          {/* eslint-disable-next-line @next/next/no-img-element -- a private file from the edit */}
-          <img src={`/api/edits/${edit.id}/myth?file=photo&v=${v}`} alt="The doctor's photo for the intro card" className="size-24 rounded-full border object-cover object-top" />
-        </MythFileRow>
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            <Label htmlFor="myth-clip">Doctor talking in the intro circle</Label>
+            <p className="text-13 text-muted-foreground">{clip ? "A short silent clip from the recording." : "Off: the photo below is used."}</p>
+          </div>
+          <Switch id="myth-clip" checked={clip} onCheckedChange={setClip} disabled={edit.status === "rendering"} />
+        </div>
+        {!clip && (
+          <MythFileRow
+            edit={edit}
+            which="photo"
+            has={!!myth?.photo}
+            accept="image/jpeg,image/png,image/webp"
+            title="Doctor's photo"
+            empty="No photo: the intro card uses a frame of the recording. A portrait photo with the face in the upper middle looks best."
+            onChanged={onChanged}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element -- a private file from the edit */}
+            <img src={`/api/edits/${edit.id}/myth?file=photo&v=${v}`} alt="The doctor's photo for the intro card" className="size-24 rounded-full border object-cover object-top" />
+          </MythFileRow>
+        )}
       </CardContent>
     </Card>
   );

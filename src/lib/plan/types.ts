@@ -31,11 +31,20 @@ export type Block = {
   keywords: string[];
   bullets: string[];
   slides: Slide[];
-  /** "Center OST: …": shown as the title card. */
+  /** "Center OST: …": shown as the title card (its bold words, in `keywords`, in red). */
   titleCard: string | null;
   intro: boolean;
   /** Text size set by the editor for this panel, as a share of the house size (1 = 100 %). */
   size?: number;
+  /**
+   * The row's end is not after its start ("0:29–0:29"): its start and end are taken from when its words are said, else
+   * it runs to the next row (render/timeline.ts fillEnds). A row with only a start keeps its own rule (to: null).
+   */
+  noEnd?: boolean;
+  /** The camera file the times are in, when the sheet names it ("C7470: 0:01-0:27"); see clips.ts. */
+  clip?: string;
+  /** Where that file starts in the joined recording (already added to the times); null: the file is not there. */
+  clipStart?: number | null;
 };
 
 export type Speaker = {
@@ -45,7 +54,8 @@ export type Speaker = {
   organisation: string | null;
 };
 
-export type Marker = { time: number; cue: string | null };
+/** `exact`: the editor picked the word it starts at, so it is not moved to a pause nearby. */
+export type Marker = { time: number; cue: string | null; exact?: true };
 
 export type Problem = { text: string; reason: string };
 
@@ -57,7 +67,7 @@ export type Plan = {
   start: Marker | null;
   end: Marker | null;
   /** Raw-recording ranges to remove. */
-  cuts: { from: number; to: number }[];
+  cuts: { from: number; to: number; clip?: string; clipStart?: number | null }[];
   /** Sorted by recording time. */
   blocks: Block[];
   /**
@@ -68,6 +78,8 @@ export type Plan = {
   links: (DocLink & { kind: "raw" | "broll" | "other" })[];
   problems: Problem[];
   warnings: Problem[];
+  /** The document's running text as lines for the screen (Guard of Honour: tribute.ts). */
+  tribute?: string[];
 };
 
 /**

@@ -34,7 +34,7 @@ export function SignInForm() {
       <span className="flex size-9 items-center justify-center rounded-sm bg-primary text-primary-foreground">
         <Clapperboard className="size-4" />
       </span>
-      <h1 className="mt-4 text-xl font-semibold tracking-[-0.01em]">Sign in to Video Studio</h1>
+      <h1 className="mt-4 text-xl font-semibold tracking-[-0.01em]">Sign in to Video Studio Fortis</h1>
       <p className="mt-1 text-sm text-muted-foreground">Enter the studio password to continue.</p>
       <form onSubmit={submit} className="mt-6 space-y-4">
         <Field label="Password" htmlFor="password" error={error}>

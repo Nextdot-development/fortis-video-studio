@@ -9,11 +9,12 @@ export function useDriveImport() {
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const start = useCallback(async (url: string) => {
+  /** One link, or several (their files joined in that order). */
+  const start = useCallback(async (url: string | string[]) => {
     setStarting(true);
     setError(null);
     try {
-      const res = await fetch("/api/drive/import", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ url }) });
+      const res = await fetch("/api/drive/import", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Array.isArray(url) ? { urls: url } : { url }) });
       const body = await res.json();
       if (!res.ok) throw new Error(body.error);
       setJob(body.import);

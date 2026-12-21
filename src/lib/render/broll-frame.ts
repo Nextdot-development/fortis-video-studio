@@ -23,6 +23,23 @@ export function brollGeometry(frame: Partial<BrollFrame> | null | undefined, W: 
   };
 }
 
+/**
+ * BG cut's b-roll band: the picture covers the frame's full width from the top down to `bottom`, solid to `solid`,
+ * then fading into the room (BGCUT.broll; shared here so the editor's preview draws the same band).
+ */
+export const BGCUT_BAND = { bottom: 1060, solid: 700 } as const;
+
+/** A crop of the clip (its baked-in borders taken off), in the clip's own pixels. */
+export type MediaCrop = { w: number; h: number; x: number; y: number };
+
+/**
+ * Where a BG cut b-roll lands: always filling the band (size and box position do not apply), with the editor's zoom
+ * and choice of which part shows. `mediaW` × `mediaH` is the picture after its borders are cut off.
+ */
+export function bgcutGeometry(frame: Partial<BrollFrame> | null | undefined, mediaW: number, mediaH: number) {
+  return brollGeometry({ ...frame, scale: 1, x: 0.5, y: 0.5 }, 1080, BGCUT_BAND.bottom, mediaW, mediaH);
+}
+
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 

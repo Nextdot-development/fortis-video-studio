@@ -1,9 +1,18 @@
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { ffmpeg } from "@/lib/media/ffmpeg";
 
-export const tempDir = () => mkdtemp(path.join(tmpdir(), "vs-test-"));
+const made: string[] = [];
+/** A new temporary folder, deleted when the test file finishes (tests/setup.ts). */
+export const tempDir = async () => {
+  const d = await mkdtemp(path.join(tmpdir(), "vs-test-"));
+  made.push(d);
+  return d;
+};
+export async function cleanTempDirs() {
+  for (const d of made.splice(0)) await rm(d, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
+}
 
 type ClipOptions = { width?: number; height?: number; fps?: number; seconds?: number; audio?: boolean; tone?: number };
 

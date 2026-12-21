@@ -2,6 +2,7 @@
 
 import { useCallback, useRef, useState } from "react";
 import { uploadFile, type Uploaded, type UploadKind } from "@/lib/client/upload";
+import { STORED, type ReusableFile } from "@/lib/stored-files";
 
 export type UploadItem = {
   key: string;
@@ -39,11 +40,29 @@ export function useFileUploads(kind: UploadKind = "file") {
     }
   }, [kind]);
 
+  /** A file already in the studio (From Uploads): nothing to upload. */
+  const addStored = useCallback((f: ReusableFile, replace = false) => {
+    if (replace) {
+      aborts.current.forEach((a) => a.abort());
+      aborts.current.clear();
+    }
+    const item: UploadItem = {
+      key: crypto.randomUUID(),
+      name: f.name,
+      size: f.size,
+      progress: 1,
+      result: { upload: `${STORED}${f.id}`, name: f.name },
+      error: null,
+      preview: `/api/library/reusable?frame=${encodeURIComponent(f.id)}`,
+    };
+    setItems((list) => [...(replace ? [] : list), item]);
+  }, []);
+
   const remove = useCallback((key: string) => {
     aborts.current.get(key)?.abort();
     setItems((list) => {
       const gone = list.find((i) => i.key === key);
-      if (gone?.preview) URL.revokeObjectURL(gone.preview);
+      if (gone?.preview?.startsWith("blob:")) URL.revokeObjectURL(gone.preview);
       return list.filter((i) => i.key !== key);
     });
   }, []);
@@ -61,5 +80,7 @@ export function useFileUploads(kind: UploadKind = "file") {
 
   const busy = items.some((i) => !i.result && !i.error);
   const ready = items.length > 0 && items.every((i) => i.result);
-  return { items, add, remove, move, busy, ready };
+  /** The stored files chosen (their ids). */
+  const stored = items.flatMap((i) => (i.result?.upload.startsWith(STORED) ? [i.result.upload.slice(STORED.length)] : []));
+  return { items, add, addStored, stored, remove, move, busy, ready };
 }

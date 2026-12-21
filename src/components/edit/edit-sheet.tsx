@@ -16,11 +16,14 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useEdit } from "@/hooks/use-edit";
 import { hospitalShortName } from "@/lib/brand/hospitals";
 import { ago } from "@/lib/client/time";
+import { useHospitals } from "@/hooks/use-hospitals";
 
 type Props = { id: string; onClose: () => void; onChanged: () => void };
 
 /** One edit in a side sheet over the dashboard. */
 export function EditSheet({ id, onClose, onChanged }: Props) {
+  // Hospitals the Brand page added or renamed show here too.
+  useHospitals();
   const { edit, missing, error, reload, save, send } = useEdit(id);
   const changed = async () => {
     await reload();
@@ -34,7 +37,7 @@ export function EditSheet({ id, onClose, onChanged }: Props) {
       header={
         edit ? (
           <>
-            <h2 className="truncate text-lg font-semibold tracking-[-0.01em]">{edit.title}</h2>
+            <h2 className="truncate text-15 leading-7 font-semibold">{edit.title}</h2>
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <StatusBadge status={edit.status} progress={edit.progress} />
               <Link href={`/edits/${edit.id}`} className="inline-flex items-center gap-1 text-13 text-muted-foreground transition-colors duration-150 hover:text-foreground">

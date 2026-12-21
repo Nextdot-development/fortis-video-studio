@@ -64,9 +64,12 @@ export function runJob(job: Job, work: (report: Report) => Promise<Record<string
   })();
 }
 
-/** Jobs that were running when the app stopped can never finish. */
-export async function failInterruptedJobs() {
+/** Jobs that were running when the app stopped can never finish, except `resumed` ones (started again). */
+export async function failInterruptedJobs(resumed: string[] = []) {
   const d = await db();
-  await d.query("update jobs set status = 'failed', message = 'Stopped when the app restarted', updated_at = now() where status in ('queued', 'running')");
-  await d.query("update edits set status = 'failed', message = 'Stopped when the app restarted', updated_at = now() where status in ('preparing', 'rendering')");
+  await d.query("update jobs set status = 'failed', message = 'Stopped when the app restarted', updated_at = now() where status in ('queued', 'running') and not (id = any($1::uuid[]))", [resumed]);
+  await d.query(
+    "update edits set status = 'failed', message = 'Stopped when the app restarted', updated_at = now() where status in ('preparing', 'rendering') and id not in (select edit_id from jobs where id = any($1::uuid[]) and edit_id is not null)",
+    [resumed],
+  );
 }

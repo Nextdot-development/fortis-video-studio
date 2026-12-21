@@ -47,9 +47,8 @@ describe("findTidyCuts", () => {
     expect(cuts[0].to).toBeGreaterThan(1.8);
   });
 
-  it("keeps doubled words said on purpose, and numbers", () => {
+  it("keeps doubled words said on purpose", () => {
     expect(findTidyCuts(W("very@1-1.3", "very@1.4-1.7", "good@1.8-2"), [], ALL)).toEqual([]);
-    expect(findTidyCuts(W("two@1-1.3", "two@1.4-1.7"), [], ALL).filter((c) => c.kind === "repeat")).toEqual([]);
   });
 
   it("keeps a word that ends one sentence and starts the next", () => {
@@ -66,6 +65,95 @@ describe("findTidyCuts", () => {
 
   it("finds nothing in clean speech", () => {
     expect(findTidyCuts(W("What@0.3-0.5", "is@0.55-0.7", "white@0.75-1.0", "coat@1.05-1.3"), [], ALL)).toEqual([]);
+  });
+});
+
+describe("fillers", () => {
+  it("leaves a filler fused to both neighbours (its cut would take part of them), and keeps “mm hmm”", () => {
+    expect(findTidyCuts(W("the@1.0-1.2", "um@1.2-1.4", "patient@1.4-1.8"), [], ALL)).toEqual([]);
+    expect(findTidyCuts(W("Mm@1.0-1.2", "hmm.@1.3-1.5", "Yes@2.0-2.3"), [], ALL)).toEqual([]);
+    // With silence on one side it goes.
+    expect(findTidyCuts(W("the@1.0-1.2", "um@1.3-1.5", "patient@1.5-1.9"), [{ start: 1.21, end: 1.29 }], ALL).map((c) => c.kind)).toEqual(["filler"]);
+  });
+
+  it("cuts like, so, you know, basically, actually, kind of only when asked, single words only next to a comma", () => {
+    const words = W("So,@1.0-1.2", "the@1.4-1.5", "pain@1.55-1.9", "was,@2.0-2.3", "you@2.4-2.5", "know,@2.5-2.7", "kind@2.9-3.0", "of@3.0-3.1", "sharp@3.15-3.5", "so@3.6-3.7", "we@3.75-3.9", "came.@3.95-4.3");
+    expect(findTidyCuts(words, [], ALL)).toEqual([]);
+    const cut = findTidyCuts(words, [], ALL, { extraFillers: true }).map((c) => c.text);
+    // "you know," and "kind of" sit next to each other: one cut.
+    expect(cut).toEqual(["So,", "you know, kind of"]);
+  });
+
+  it("finds an “um” whisper left out of the transcript: a short sound with silence either side", () => {
+    const [cut] = findTidyCuts(W("The@0.5-1.0", "patient@2.5-3.0"), [{ start: 1.02, end: 1.6 }, { start: 1.9, end: 2.48 }], ALL);
+    expect(cut).toMatchObject({ kind: "filler", text: "(sound)" });
+    expect(cut.from).toBeGreaterThan(1.0);
+    expect(cut.from).toBeLessThan(1.6);
+    expect(cut.to).toBeGreaterThan(1.9);
+    expect(cut.to).toBeLessThan(2.5);
+  });
+});
+
+describe("numbers", () => {
+  it("cut only the exact same number said twice by mistake", () => {
+    // "About 20 20 percent": the first 20 goes.
+    expect(findTidyCuts(W("About@1.0-1.3", "20@1.35-1.6", "20@1.7-1.95", "percent@2.0-2.4"), [], ALL).map((c) => c.text)).toEqual(["20"]);
+    // Different numbers, or the same with a pause or a comma, stay.
+    expect(findTidyCuts(W("About@1.0-1.3", "20@1.35-1.6", "25@1.7-1.95", "percent@2.0-2.4"), [], ALL)).toEqual([]);
+    expect(findTidyCuts(W("About@1.0-1.3", "20,@1.35-1.6", "20@1.7-1.95", "percent@2.0-2.4"), [], ALL)).toEqual([]);
+    expect(findTidyCuts(W("About@1.0-1.3", "20@1.35-1.6", "20@2.0-2.25", "percent@2.3-2.7"), [], ALL)).toEqual([]);
+  });
+
+  it("never cut a number in a run of numbers: phone numbers, digits read out", () => {
+    expect(findTidyCuts(W("Call@1.0-1.3", "022@1.35-1.8", "4111@1.85-2.4", "4111.@2.45-3.0"), [], ALL)).toEqual([]);
+    expect(findTidyCuts(W("two@1-1.3", "two@1.4-1.7", "zero@1.75-2.1"), [], ALL)).toEqual([]);
+  });
+
+  it("never cut a corrected number with a restart or a retake, only an exact repeat", () => {
+    // "It takes 5… It takes 10 days": the fragment had a different number, so both stay for the editor.
+    const corrected = W("It@1.0-1.2", "takes@1.25-1.6", "5@1.65-1.9", "It@2.3-2.5", "takes@2.55-2.9", "10@2.95-3.2", "days.@3.25-3.6");
+    expect(findTidyCuts(corrected, [], ALL)).toEqual([]);
+    // "He has 3… He has 3 children.": the same number again, so the fragment goes.
+    const same = W("He@1.0-1.2", "has@1.25-1.5", "3@1.55-1.8", "He@2.2-2.4", "has@2.45-2.7", "3@2.75-3.0", "children.@3.05-3.6");
+    expect(findTidyCuts(same, [], ALL).map((c) => c.text)).toEqual(["He has 3"]);
+    // A retake whose sentence had another number: only the cue goes.
+    const retake = W("It@1.0-1.2", "takes@1.25-1.6", "5@1.65-1.9", "days.@1.95-2.3", "Scratch@2.8-3.1", "that.@3.15-3.4", "It@3.9-4.1", "takes@4.15-4.5", "10@4.55-4.8", "days.@4.85-5.2");
+    expect(findTidyCuts(retake, [], ALL).map((c) => c.text)).toEqual(["Scratch that."]);
+  });
+});
+
+describe("stutters, retakes and restarts", () => {
+  it("cuts a word said twice straight away, not with a pause, a comma or on purpose", () => {
+    expect(findTidyCuts(W("we@1.0-1.2", "we@1.3-1.5", "built@1.55-1.9"), [], ALL).map((c) => c.text)).toEqual(["we"]);
+    expect(findTidyCuts(W("we@1.0-1.2", "we@1.5-1.7", "built@1.75-2.0"), [], ALL)).toEqual([]);
+    expect(findTidyCuts(W("we,@1.0-1.2", "we@1.3-1.5", "built@1.55-1.9"), [], ALL)).toEqual([]);
+    for (const word of ["is", "yeah", "well", "really"]) expect(findTidyCuts(W(`${word}@1.0-1.2`, `${word}@1.25-1.45`, "fine@1.5-1.8"), [], ALL)).toEqual([]);
+    expect(findTidyCuts(W("it's@1.0-1.2", "the@1.25-1.4", "it's@1.5-1.7", "the@1.75-1.9", "heart@1.95-2.3"), [], ALL).map((c) => c.text)).toEqual(["it's the"]);
+  });
+
+  it("cuts a retake cue, and the sentence before it when the next one says it again", () => {
+    const again = W("The@1.0-1.2", "heart@1.25-1.5", "pumps@1.55-1.9", "slow.@1.95-2.3", "Scratch@2.8-3.1", "that.@3.15-3.4", "The@3.9-4.1", "heart@4.15-4.4", "pumps@4.45-4.8", "blood.@4.85-5.2");
+    const [cut] = findTidyCuts(again, [], ALL);
+    expect(cut).toMatchObject({ kind: "false-start", text: "The heart pumps slow. Scratch that." });
+    expect(cut.to).toBeLessThanOrEqual(3.9);
+    // A cue with a different sentence after it: only the cue goes.
+    const other = W("It@1.0-1.2", "helps@1.25-1.6", "a@1.65-1.7", "lot.@1.75-2.0", "Take@2.5-2.7", "two.@2.75-3.0", "We@3.5-3.7", "went@3.75-4.0", "home.@4.05-4.4");
+    expect(findTidyCuts(other, [], ALL).map((c) => c.text)).toEqual(["Take two."]);
+  });
+
+  it("cuts an unfinished fragment the speaker starts again, but not a sentence going on", () => {
+    const restart = W("He@1.0-1.2", "checks@1.25-1.6", "the@1.65-1.8", "He@2.2-2.4", "checks@2.45-2.8", "the@2.85-3.0", "blood@3.05-3.3", "pressure.@3.35-3.9");
+    expect(findTidyCuts(restart, [], ALL).map((c) => [c.kind, c.text])).toEqual([["repeat", "He checks the"]]);
+    // No hesitation and no full stop: one sentence ("the heart pumps blood and the heart rests"), nothing is cut.
+    const runOn = W("The@1.0-1.2", "heart@1.25-1.5", "pumps@1.55-1.8", "blood@1.85-2.1", "and@2.15-2.3", "the@2.32-2.4", "heart@2.45-2.7", "rests.@2.75-3.1");
+    expect(findTidyCuts(runOn, [], ALL)).toEqual([]);
+  });
+
+  it("never cuts two finished sentences that open alike: they are listed for the editor", async () => {
+    const { possibleRetakes } = await import("@/lib/render/tidy");
+    const words = W("It@1.0-1.2", "was@1.25-1.4", "great.@1.45-1.8", "It@2.2-2.4", "was@2.45-2.6", "fun.@2.65-3.0");
+    expect(findTidyCuts(words, [], ALL)).toEqual([]);
+    expect(possibleRetakes(words, ALL)).toEqual([{ at: 1, first: "It was great.", second: "It was fun." }]);
   });
 });
 

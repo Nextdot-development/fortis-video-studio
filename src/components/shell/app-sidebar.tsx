@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { LayoutGrid, LogOut, Palette, Plus } from "lucide-react";
+import { FolderOpen, LayoutGrid, LogOut, Palette, Plus } from "lucide-react";
 import { useEditCount } from "@/hooks/use-edit-count";
 import { cn } from "@/lib/utils";
 
@@ -12,6 +12,7 @@ const GROUPS = [
     items: [
       { href: "/", label: "Edits", icon: LayoutGrid, count: true },
       { href: "/?new=1", label: "New edit", icon: Plus },
+      { href: "/uploads", label: "Uploads", icon: FolderOpen },
     ],
   },
   { label: "Settings", items: [{ href: "/brand", label: "Brand", icon: Palette }] },
@@ -30,10 +31,13 @@ export function AppSidebar({ pathname, creating = false }: { pathname: string | 
   const router = useRouter();
   return (
     <div className="min-w-0 border-b bg-sidebar nav:border-r nav:border-b-0">
-    <aside className="no-scrollbar flex items-center gap-3 overflow-x-auto p-3 nav:sticky nav:top-0 nav:h-svh nav:flex-col nav:items-stretch nav:gap-4 nav:overflow-x-visible nav:overflow-y-auto">
-      <Link href="/" className="shrink-0 rounded-sm px-2 py-1.5 text-15 font-semibold whitespace-nowrap">
-        Video Studio
-      </Link>
+    <aside className="no-scrollbar flex items-center gap-3 overflow-x-auto p-3 nav:sticky nav:top-0 nav:h-svh nav:flex-col nav:items-stretch nav:gap-4 nav:overflow-x-visible nav:overflow-y-auto nav:pt-0">
+      {/* As tall as the page's top bar and a side sheet's header (56 px), so their lines meet. */}
+      <div className="flex shrink-0 items-center nav:-mx-3 nav:h-14 nav:border-b nav:px-3">
+        <Link href="/" className="rounded-sm px-2 py-1.5 text-15 font-semibold whitespace-nowrap">
+          Video Studio Fortis
+        </Link>
+      </div>
       <nav aria-label="Main" className="flex gap-1 nav:flex-col nav:gap-4">
         {GROUPS.map((g) => (
           <div key={g.label} className="flex gap-1 nav:flex-col nav:gap-0.5">

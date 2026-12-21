@@ -61,7 +61,8 @@ describe("b-roll timed to when the doctor says it", () => {
 
   it("puts the b-roll in the film at those moments", () => {
     const plan = parsePlan(readText(`0:08-0:13 Slide 1,2,3\n${ROW}\n0:20-0:28\nNext point here`));
-    const words = [...say("Today I am going to talk about three very important disorders Obesity Diabetes and Heart Disorders", 9, 0.5), ...say("Next point here", 20)];
+    // The doctor talks until the pause at 28.5 s (the transcript and the pauses agree, as in a real recording).
+    const words = [...say("Today I am going to talk about three very important disorders Obesity Diabetes and Heart Disorders", 9, 0.5), ...say("Next point here and a little more about it now", 20, 0.8)];
     const t = buildTimeline({ plan, pauses: [{ start: 0, end: 7.9 }, { start: 28.5, end: 32 }], duration: 32, format: "long", slidesWithMedia: [1, 2, 3], words });
     const one = t.brolls.find((b) => b.slide === 1)!;
     expect(one.cue).toBe("Obesity");

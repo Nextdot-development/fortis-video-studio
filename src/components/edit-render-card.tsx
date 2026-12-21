@@ -38,8 +38,10 @@ export function EditRenderCard({ edit, onChanged }: Props) {
       <CardHeader>
         <CardTitle>Film</CardTitle>
         <CardDescription>
-          {timeline?.phrases
-            ? `${timeline.myth ? "The poster, then " : ""}${Math.round(timeline.duration)} s of the doctor in ${plural(timeline.segments.length, "part")} with word-by-word captions, ${timeline.brolls.length} b-roll behind the doctor${timeline.strip ? ", the name strip" : ""}, then the end screen.`
+          {timeline?.guard
+            ? `${Math.round(timeline.duration)} s of the ceremony in ${plural(timeline.segments.length, "clip")} with ${plural(timeline.captions?.length ?? 0, "line")} of tribute and music, then the end screen.`
+            : timeline?.phrases
+            ? `${timeline.myth ? "The poster, then " : ""}${Math.round(timeline.duration)} s of the doctor in ${plural(timeline.segments.length, "part")} with word-by-word captions, ${timeline.brolls.length} b-roll behind the doctor${timeline.plate ? ", the name plate" : ""}, then the end screen.`
             : timeline?.myth
               ? `The intro and title, ${plural(timeline.myth.cards.filter((c) => c.kind === "question").length, "question card")}, ${Math.round(timeline.duration)} s of the doctor's answers with subtitles, ${timeline.brolls.length} b-roll, then the end screen.`
               : timeline
@@ -84,7 +86,7 @@ export function EditRenderCard({ edit, onChanged }: Props) {
           </Alert>
         )}
 
-        {timeline && !rendering && (
+        {timeline && !timeline.guard && !rendering && (
           <Button variant="outline" size="sm" onClick={rework} disabled={reworking}>
             {reworking ? <Loader2 className="animate-spin" /> : <RefreshCw />} Rework from planning document
           </Button>

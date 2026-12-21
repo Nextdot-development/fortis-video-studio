@@ -6,7 +6,7 @@ import { Film, SearchX } from "lucide-react";
 import { EditSheet } from "@/components/edit/edit-sheet";
 import { NewEditSheet } from "@/components/new-edit/new-edit-sheet";
 import { EditStats } from "@/components/edits/edit-stats";
-import { FILTERS, type Filter } from "@/components/edits/edit-filters";
+import { FILTERS, matchesSearch, typeOf, type Filter, type TypeFilter } from "@/components/edits/edit-filters";
 import { EditsTable } from "@/components/edits/edits-table";
 import { NewEditMenu } from "@/components/edits/new-edit-menu";
 import { EditsToolbar } from "@/components/edits/edits-toolbar";
@@ -20,6 +20,7 @@ import { isEditKind } from "@/lib/edit-kinds";
 export function EditsDashboard() {
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
+  const [type, setType] = useState<TypeFilter>("all");
   const { edits, error, reload, remove } = useEdits();
   // The open sheet lives in the URL (?edit=<id> or ?new=1), so links, refresh and Back all work.
   const router = useRouter();
@@ -30,10 +31,10 @@ export function EditsDashboard() {
   const newKind = params.get("new");
   const open = (id: string | null) => router.replace(id ? `/?edit=${id}` : "/", { scroll: false });
 
-  const needle = q.trim().toLowerCase();
   const test = FILTERS.find((f) => f.value === filter)!.test;
-  const searched = edits?.filter((e) => !needle || e.title.toLowerCase().includes(needle) || (e.speaker_name ?? "").toLowerCase().includes(needle)) ?? null;
-  const shown = searched?.filter(test) ?? null;
+  // Search: title, doctor, type or hospital (edit-filters.ts matchesSearch); then the status tab and the type chip.
+  const searched = edits?.filter((e) => matchesSearch(e, q)) ?? null;
+  const shown = searched?.filter((e) => test(e) && (type === "all" || typeOf(e) === type)) ?? null;
 
   return (
     <>
@@ -45,7 +46,7 @@ export function EditsDashboard() {
       )}
       {!(error && !edits) && (
       <Card>
-        <EditsToolbar edits={searched} filter={filter} onFilter={setFilter} q={q} onQ={setQ} />
+        <EditsToolbar edits={searched} filter={filter} onFilter={setFilter} type={type} onType={setType} q={q} onQ={setQ} />
         {edits?.length === 0 ? (
           <EmptyState
             icon={Film}
@@ -57,15 +58,15 @@ export function EditsDashboard() {
           <EmptyState
             icon={SearchX}
             title="No edits match"
-            description="Nothing matches this search and status. Clear them to see every edit."
+            description="Nothing matches this search, status and type. Clear them to see every edit."
             action={
-              <Button variant="outline" onClick={() => (setQ(""), setFilter("all"))}>
-                Clear search and filter
+              <Button variant="outline" onClick={() => (setQ(""), setFilter("all"), setType("all"))}>
+                Clear search and filters
               </Button>
             }
           />
         ) : (
-          <EditsTable edits={shown} onOpen={open} onDelete={remove} />
+          <EditsTable edits={shown} onOpen={open} onDelete={remove} onRenamed={() => void reload()} />
         )}
       </Card>
       )}

@@ -1,10 +1,14 @@
 import type { Pause } from "@/lib/media/audio";
 import type { Word } from "@/lib/media/transcribe";
-import { alignStart } from "./align";
+import { alignHeadings, alignSpan, alignStart } from "./align";
 import { spokenSlots, SPOKEN_MIN, type SpokenSlot } from "./spoken-brolls";
-import { applyTidy, findTidyCuts, settleWords } from "./tidy";
+import { lastThanks, settleThanks } from "./thanks";
+import { applyTidy, findTidyCuts, possibleRetakes, settleWords, type OtherStretch } from "./tidy";
 import type { Plan } from "@/lib/plan/types";
 import type { CaptionPhrase } from "./bgcut";
+import type { GuardClip } from "./guard";
+import type { Zoom } from "./zooms";
+import { slideTimes } from "./transitions";
 import type { Caption, MythCard } from "./myth";
 
 export type Format = "short" | "long";
@@ -29,7 +33,8 @@ export type Panel = {
  * (for slides the planning document gives no times of their own).
  */
 export type BrollWindow = { slide: number; start: number; end: number; byHand?: boolean; cue?: string };
-export type TitleCard = { block: number; text: string; slide: number | null; start: number; end: number };
+/** `keywords`: the title's bold words in the planning document, drawn in red. */
+export type TitleCard = { block: number; text: string; keywords?: string[]; slide: number | null; start: number; end: number };
 
 export type Timeline = {
   format: Format;
@@ -49,10 +54,24 @@ export type Timeline = {
    * opening poster.
    */
   myth?: { cards: MythCard[] };
+  /**
+   * How `captions` look: Myth vs Fact's (default), the patient testimonial's, the long patient testimonial's
+   * (testimonial.ts), the long testimonial told by the doctor (doctor-story.ts) or the Guard of Honour's (guard.ts).
+   */
+  captionStyle?: "testimonial" | "testimonial-long" | "story-long" | "guard";
+  /** Normal Shorts: each text belongs to one shot and moves with it in the transition (film.ts). */
+  textInShot?: boolean;
+  /** Normal Shorts: all white with the bold words yellow, instead of a white and a yellow line (layouts.ts ShortTextColours). */
+  textColours?: "keywords";
+  /** Guard of Honour: every join, and the end screen, is a dissolve this long (seconds); the clips it is made of. */
+  dissolve?: number;
+  guard?: { clips: GuardClip[] };
+  /** Long patient testimonial: when the patient's card is up (film seconds). */
+  patientCard?: { start: number; end: number } | null;
+  /** BG cut: where the doctor is zoomed in on (zooms.ts). */
+  zooms?: Zoom[];
   /** BG cut: word-by-word captions (bgcut.ts). */
   phrases?: CaptionPhrase[];
-  /** BG cut: the name strip's times (placed like the name plate); `plate` is null in BG cut. */
-  strip?: { start: number; end: number } | null;
 };
 
 export const MIN_BROLL = 2;
@@ -76,6 +95,136 @@ const SENTENCE_END = 0.6;
 const BREATH = 0.45;
 
 type Ctx = { pauses: Pause[]; duration: number; warnings: string[] };
+
+/** Asking the crew before the talk begins ("Can I start?", "Are we rolling?"); words as said, lower case. */
+const OPENING_CUES: string[][] = [
+  ...["can", "shall", "should", "may"].flatMap((m) => ["i", "we"].flatMap((p) => ["start", "begin"].map((v) => [m, p, v]))),
+  ["are", "we", "rolling"], ["are", "we", "recording"], ["is", "it", "recording"], ["is", "it", "rolling"],
+  ["am", "i", "audible"], ["is", "it", "audible"], ["ready", "to", "start"], ["ready", "to", "begin"], ["shall", "we", "go"],
+];
+/** How far into the speech such a question still counts as the opening (seconds). */
+const OPENING_WITHIN = 20;
+
+/**
+ * Where the video starts when the speaker opens by asking the crew ("Can I start?", "Shall I begin now, sir?"): the
+ * next word after that sentence (its full stop or question mark, at most six more words), when it is said in the
+ * first 20 s of the kept speech and something follows. Null otherwise. Raw seconds.
+ */
+export function openingCue(words: Word[], segments: { from: number; to: number }[]): number | null {
+  const kept = words.filter((w) => segments.some((s) => (w.start + w.end) / 2 >= s.from && (w.start + w.end) / 2 <= s.to));
+  if (kept.length < 4) return null;
+  const bare = (t: string) => t.toLowerCase().replace(/[^a-z]/g, "");
+  const said = kept.map((w) => bare(w.text));
+  const first = kept[0].start;
+  let end = -1;
+  for (let i = 0; i < kept.length && kept[i].start - first <= OPENING_WITHIN; i++) {
+    const cue = OPENING_CUES.find((c) => c.every((t, k) => said[i + k] === t));
+    if (!cue) continue;
+    // To the end of that sentence.
+    let j = i + cue.length - 1;
+    while (j + 1 < kept.length && j - (i + cue.length - 1) < 6 && !/[.!?]$/.test(kept[j].text)) j++;
+    end = j;
+  }
+  if (end < 0) return null;
+  // A short answer to it ("Yes.", "Okay, go ahead.") goes too.
+  const ANSWER = /^(yes|yeah|yep|ok|okay|sure|go|ahead|start|please|fine|haan|ji|right|alright)$/;
+  for (let j = end + 1; j < kept.length && j - end <= 4 && ANSWER.test(said[j]); j++) if (/[.!?]$/.test(kept[j].text)) end = j;
+  if (end >= kept.length - 1) return null;
+  return Math.max(kept[end].end + 0.05, kept[end + 1].start - 0.15);
+}
+
+/** Of the kept speech, the share at the end where a "Thank you" ends the video (earlier, it thanks someone mid-talk). */
+const THANKS_IN_LAST = 1 / 3;
+/** Talk to the crew after a goodbye lasts no longer than this (seconds). */
+const THANKS_FOLLOWED = 10;
+/** Left after "Thank you" before the cut: a breath, not the next words. */
+const THANKS_TAIL = 0.15;
+
+const SENTENCE = /[.!?।]$/;
+
+/**
+ * Where the video ends when the speaker closes with a thank-you (2026-12-16, every type of video): just after its last
+ * saying, when that comes in the last third of the kept speech. What follows it goes, words or silence. The rest of its
+ * sentence stays ("Thank you so much for watching"). Null otherwise. Raw seconds.
+ */
+export function closingThanks(words: Word[], segments: { from: number; to: number }[], pauses: Pause[] = []): number | null {
+  const kept = settleThanks(words, pauses).filter((w) => segments.some((s) => (w.start + w.end) / 2 >= s.from && (w.start + w.end) / 2 <= s.to));
+  if (kept.length < 4) return null;
+  const at = lastThanks(kept, pauses);
+  if (at < 0) return null;
+  let end = at;
+  while (end + 1 < kept.length && !SENTENCE.test(kept[end].text) && kept[end + 1].start - kept[end].end < 0.4) end++;
+  // Runs on into a long sentence: not a goodbye.
+  if (end - at > 14) return null;
+  const first = kept[0].start;
+  const last = kept.at(-1)!.end;
+  const w = kept[end];
+  // In the last third; or, after a short talk, in its second half with only a few seconds of other talk to follow.
+  if (w.end < last - (last - first) * THANKS_IN_LAST && !(w.end > (first + last) / 2 && last - w.end <= THANKS_FOLLOWED)) return null;
+  // A word not lined up with the sound ends where the sound does.
+  const quiet = w.aligned ? undefined : pauses.find((p) => p.end - p.start >= 0.25 && p.start >= w.start + 0.15 && p.start <= w.end + 1);
+  if (quiet) return Math.min(quiet.start + THANKS_TAIL, quiet.end);
+  return end + 1 < kept.length ? Math.max(w.end, Math.min(w.end + THANKS_TAIL, kept[end + 1].start - 0.05)) : w.end + THANKS_TAIL;
+}
+
+/** The silence at a film's end: what is left after the last word, the shortest one cut, and how much sound in it is noise. */
+const LAST = { tail: 0.3, pause: 0.4, noise: 1 };
+
+/**
+ * The film ends when the speaker does (2026-12-16, every type of video): the silence after the last word is cut, with
+ * anything in it that is not speech (a chair, a click: under a second of sound and no word). A planned end, the end of
+ * the recording or cuts made by hand used to leave it in: 2.7 s of a doctor sitting still.
+ */
+export function endWithSpeech(segments: Segment[], words: Word[] | null | undefined, pauses: Pause[]): Segment[] {
+  const last = segments.at(-1);
+  if (!last) return segments;
+  const said = (words ?? []).filter(
+    (w) => w.text.trim() && segments.some((s) => w.start >= s.from && w.start < s.to) && !pauses.some((p) => p.end - p.start >= 1 && w.start > p.start + 0.1 && w.end < p.end - 0.1),
+  );
+  // A translation's words are only near where they are said: then nothing but silence goes.
+  const rough = !said.length || said.slice(-20).some((w) => w.translated || w.lang);
+  const loud = (from: number) =>
+    segments.reduce((sum, s) => {
+      const a = Math.max(s.from, from);
+      return s.to <= a ? sum : sum + s.to - a - pauses.reduce((q, p) => q + Math.max(0, Math.min(s.to, p.end) - Math.max(a, p.start)), 0);
+    }, 0);
+  const stop = pauses.find(
+    (p) => p.end - p.start >= LAST.pause && p.start > segments[0].from + 1 && p.start < last.to && loud(p.start) < (rough ? 0.1 : LAST.noise) && (rough || !said.some((w) => w.start >= p.start - 0.02)),
+  );
+  if (!stop) return segments;
+  const end = Math.round(Math.min(stop.start + LAST.tail, stop.end) * 1000) / 1000;
+  const kept = segments.flatMap((s) => (s.from >= end ? [] : [{ ...s, to: Math.min(s.to, end) }])).filter((s) => s.to - s.from > 0.05);
+  return kept.length ? kept : segments;
+}
+
+/** How far on a sentence is followed to its end (seconds), and what is left after it. */
+const FINISH = { reach: 8, tail: 0.3 };
+
+/**
+ * An end time moved on until the speaker has finished the sentence being said there (2026-12-16: an end typed as 2:42
+ * cut the last word, said until 2:42.5). With an English transcript, to the sentence's full stop; else to the
+ * pause that ends it. Never earlier than `t`, nor past `limit` (the next question, or someone else speaking).
+ */
+export function finishSentence(t: number, words: Word[] | null | undefined, pauses: Pause[], duration: number, limit = Infinity): number {
+  const most = Math.max(t, Math.min(limit, duration, t + FINISH.reach));
+  const capped = (v: number) => Math.round(Math.max(t, Math.min(v, most)) * 1000) / 1000;
+  const settled = (p: Pause) => p.start + Math.min(FINISH.tail, (p.end - p.start) / 2);
+  // Already in the pause after a sentence.
+  if (pauses.some((p) => p.end - p.start >= SENTENCE_END && t >= p.start - 0.02 && t <= p.end)) return t;
+  if (words?.some((w) => !w.translated && !w.lang)) {
+    let i = -1;
+    while (i + 1 < words.length && words[i + 1].start < t - 0.05) i++;
+    if (i >= 0) {
+      for (let k = i; k < words.length && words[k].start < most && (k === i || words[k].start - words[k - 1].end < SENTENCE_END); k++)
+        if (SENTENCE.test(words[k].text)) return capped(Math.min(words[k].end + 0.25, Math.max(words[k].end, (words[k + 1]?.start ?? Infinity) - 0.05)));
+    }
+  }
+  const after = pauses.filter((p) => p.start >= t - 0.02 && p.start <= most);
+  const stop = after.find((p) => p.end - p.start >= SENTENCE_END) ?? after.find((p) => p.end - p.start >= 0.25);
+  if (stop) return capped(settled(stop));
+  // In a breath, or talking on without one: the time as given, unless something stops the speech first.
+  return duration <= most ? capped(duration) : limit <= most ? capped(limit) : t;
+}
 
 const fmt = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
 const len = (p: Pause) => p.end - p.start;
@@ -162,6 +311,12 @@ export function toOutput(segments: Segment[], raw: number): number {
   return acc;
 }
 
+/** Where the speech starts and ends, from the pauses (the silence before the first word and after the last). */
+function speechBounds(ctx: Ctx) {
+  const lastPause = ctx.pauses.at(-1);
+  return { first: ctx.pauses[0]?.start === 0 ? ctx.pauses[0].end : 0, last: lastPause && lastPause.end >= ctx.duration - 0.05 ? lastPause.start : ctx.duration };
+}
+
 export function keptSegments(plan: Plan, ctx: Ctx): Segment[] {
   const firstSpeech = ctx.pauses[0]?.start === 0 ? ctx.pauses[0].end : 0;
   const lastPause = ctx.pauses.at(-1);
@@ -178,7 +333,7 @@ export function keptSegments(plan: Plan, ctx: Ctx): Segment[] {
     return mergeSegments(runs.map((r) => ({ from: snapIn(ctx, r.from, `Part from ${fmt(r.from)}`), to: snapOut(ctx, r.to, `Part ending ${fmt(r.to)}`) })));
   }
 
-  const start = plan.start ? snapIn(ctx, plan.start.time, `Start ${fmt(plan.start.time)}`) : Math.max(0, firstSpeech - EDGE);
+  const start = plan.start?.exact ? plan.start.time : plan.start ? snapIn(ctx, plan.start.time, `Start ${fmt(plan.start.time)}`) : Math.max(0, firstSpeech - EDGE);
   const end = plan.end ? snapOut(ctx, plan.end.time, `End ${fmt(plan.end.time)}`) : Math.min(ctx.duration, lastSpeech + 0.3);
   let keep: Segment[] = [{ from: start, to: Math.max(start, end) }];
   for (const c of plan.cuts) {
@@ -186,6 +341,230 @@ export function keptSegments(plan: Plan, ctx: Ctx): Segment[] {
     keep = subtract(keep, { from: snapOut(ctx, c.from - 1, why), to: snapIn(ctx, c.to + 1, why) });
   }
   return mergeSegments(keep);
+}
+
+/**
+ * Times for the planning document's lines that have a problem (Block.noEnd: "0:29–0:29", an end before the start, or
+ * only a start), for every type of video (2026-12-11): from the transcript, where the line's words start and finish
+ * being said, when they are found near its time. Otherwise (no transcript, or not said) it runs to the next line's
+ * time; the last line, to the document's end, else to the end of the recording.
+ */
+export function fillEnds(plan: Plan, words: Word[] | null | undefined, duration: number): Plan {
+  if (!plan.blocks.some((b) => b.noEnd)) return plan;
+  const blocks = plan.blocks.map((b, i) => {
+    if (!b.noEnd) return b;
+    if (words?.length && b.text) {
+      const span = alignSpan(words, b.text, b.from);
+      if (span) return { ...b, from: span.start, to: span.end };
+    }
+    const next = plan.blocks.slice(i + 1).find((n) => n.from > b.from + 0.05)?.from ?? (plan.end && plan.end.time > b.from ? plan.end.time : duration);
+    return { ...b, to: next > b.from ? next : null };
+  });
+  return { ...plan, blocks };
+}
+
+/**
+ * Where the video starts and ends when the planning document has no Start or End line (2026-12-11): Shorts (a
+ * planning table) from the first line's time to the last line's end ("0:00–0:03 … 0:51–0:58": 0:00 to 0:58);
+ * BG cut and long videos (`fromWords`) from the first word said to the last, from the transcript. Either is snapped
+ * into the pause around it as the document's own markers are. Without lines or a transcript: from the first speech to
+ * the last, as before. Used only where it takes something away: a bound within TRIM_MIN of where the speech starts or
+ * ends is left to the speech (cutting continuous speech there could clip a word for nothing).
+ */
+export const TRIM_MIN = 1.5;
+/** A heading stays this long after its point has been said (seconds). */
+export const HEADING_HOLD = 0.5;
+/**
+ * Time to read a heading (2026-12-14: "Surgery Can Shorten the Elongated Bone" for 1.5 s could not be read): 1.2 s and
+ * 0.3 s a word, at least 2 s. A heading is on screen at least this long (unless the next one comes first).
+ */
+export const readTime = (text: string) => Math.max(2, 1.2 + 0.3 * text.trim().split(/\s+/).filter(Boolean).length);
+/** Longest a heading whose words were not heard stays, waiting for the next one (seconds). */
+export const HEADING_MAX_UNHEARD = 8;
+/**
+ * When each slide's b-roll plays, for slides with no times of their own (2026-12-14): a slide with a label of its own
+ * ("Slide 4 (glucose meter)") when the label is said (spoken-brolls.ts); else, on a line whose heading was heard,
+ * while that line's point is said (headingTimes), the same moment as its text, so text and b-roll come and go together.
+ * Before, the b-roll of such lines followed a separate match of the line's words and came seconds before or after its
+ * text (Eagle syndrome Short: slide 4 at 31.4 s, its point at 34.6 s).
+ */
+function brollSlots(plan: Plan, words: Word[] | null | undefined, headingAt: ({ at: number; end?: number } | null)[] | null): Map<number, SpokenSlot> {
+  const slots = spokenSlots(plan, words);
+  if (!headingAt) return slots;
+  plan.blocks.forEach((b, i) => {
+    const h = headingAt[i];
+    if (!h || h.end === undefined) return;
+    // Not a slide already timed to its own word (its label, or an item the line lists: "Obesity, Diabetes and Heart").
+    // (A whole heading taken as a one-item list is not such a word: the heading's own time is better.)
+    const ownWord = (n: number) => {
+      const cue = slots.get(n)?.cue;
+      return !!cue && cue.trim().toLowerCase() !== b.text.trim().toLowerCase();
+    };
+    const untimed = b.slides.filter((s) => s.from === null && !s.label && !ownWord(s.number));
+    // As long as its text: until the point has been said, and at least the time to read the heading.
+    const part = (Math.max(h.end + HEADING_HOLD, h.at + readTime(b.text)) - h.at) / Math.max(1, untimed.length);
+    untimed.forEach((s, k) => slots.set(s.number, { from: h.at + k * part, to: h.at + (k + 1) * part, cue: null }));
+  });
+  return slots;
+}
+
+/**
+ * When each Shorts heading is said (2026-12-11, the user's rule: the text comes as the doctor says it). All headings
+ * are matched to the transcript together and in order (align.ts alignHeadings). A heading whose words are not heard
+ * (an editor's paraphrase, or a talk in Hindi transcribed in English) is moved by the drift measured at the matched
+ * headings around it: a planning document's times run late or early by a few seconds for a stretch (the jaundice
+ * Short's ran 3–6 s behind the speech), so its planned time shifted by its neighbours' drift (in between, in
+ * proportion) is nearer than the planned time; it stays between them. Null for blocks that are not headings.
+ */
+export function headingTimes(plan: Plan, words: Word[]): ({ at: number; end?: number } | null)[] {
+  const idx = plan.blocks.map((b, i) => (b.text && !b.titleCard ? i : -1)).filter((i) => i >= 0);
+  const found = alignHeadings(words, idx.map((i) => ({ text: plan.blocks[i].text, planned: plan.blocks[i].from })));
+  const anchors = idx.flatMap((i, k) => (found[k] === null ? [] : [{ k, planned: plan.blocks[i].from, at: found[k]!.at, drift: found[k]!.at - plan.blocks[i].from }]));
+  const out: ({ at: number; end?: number } | null)[] = plan.blocks.map(() => null);
+  // Where a phrase starts: the first word, or one after ",.;:?!" or a pause (unheard headings go there, not mid-phrase).
+  const phraseStarts = words.filter((w, j) => j === 0 || /[,.;:?!]$/.test(words[j - 1].text.trim()) || w.start - words[j - 1].end >= PHRASE_PAUSE).map((w) => w.start);
+  let prevAt = -Infinity;
+  idx.forEach((i, k) => {
+    if (found[k] !== null) {
+      const f = found[k]!;
+      out[i] = { at: f.at, end: f.end };
+      prevAt = f.at;
+      return;
+    }
+    if (!anchors.length) return;
+    const before = [...anchors].reverse().find((a) => a.k < k);
+    const after = anchors.find((a) => a.k > k);
+    const planned = plan.blocks[i].from;
+    const drift =
+      before && after
+        ? before.drift + ((after.drift - before.drift) * (planned - before.planned)) / Math.max(0.001, after.planned - before.planned)
+        : (before ?? after)!.drift;
+    // Not while the heading before is still being said: from the first phrase after its own words (2026-12-18: the
+    // sleep Short's "Engage Yourself In Relaxing Hobbies" came during "do mindful activities", the point before).
+    const saidBefore = before ? found[before.k]!.said : -Infinity;
+    const afterBefore = phraseStarts.find((t) => t >= saidBefore - 0.01);
+    let lo = Math.max(before ? before.at + 0.5 : 0, prevAt + 0.5);
+    const hi = after ? after.at - 0.5 : Infinity;
+    if (afterBefore !== undefined && afterBefore <= hi) lo = Math.max(lo, afterBefore);
+    let at = lo <= hi ? Math.min(hi, Math.max(lo, planned + drift)) : planned;
+    // At the start of the phrase it falls in or the next (2026-12-18: "Avoid Screens Before Bedtime", guessed 1.7 s
+    // early in "get involved in a hobby", belongs with "Number two, stop using your mobile phone").
+    const next = phraseStarts.find((t) => t >= at - 0.15);
+    if (next !== undefined && next <= Math.min(hi, at + PHRASE_REACH)) at = Math.max(at, next);
+    out[i] = { at };
+    prevAt = at;
+  });
+  // A heard heading straight after an unheard one waits until that one can be read, while its own point is still being
+  // said: the two are often one point said once ("Avoid Screens…" then "Stop Screen Use…" for "stop using your phone…").
+  idx.forEach((i, k) => {
+    const cur = out[i];
+    const nextI = idx[k + 1];
+    const next = nextI === undefined ? null : out[nextI];
+    if (!cur || found[k] !== null || !next || next.end === undefined) return;
+    const wait = cur.at + readTime(plan.blocks[i].text);
+    const after = idx.slice(k + 2).map((j) => out[j]?.at).find((t) => t !== undefined) ?? Infinity;
+    if (next.at < wait && wait <= next.end - 1 && wait < after - 0.5) next.at = wait;
+  });
+  return out;
+}
+
+/** A gap in speech this long starts a new phrase (seconds). */
+const PHRASE_PAUSE = 0.5;
+/** How far on an unheard heading may move to reach the start of a phrase (seconds). */
+const PHRASE_REACH = 2.5;
+
+/** Words that carry a subject ("styloid", "bone", "surgery"), not "the", "very", "this". */
+const TOPIC_STOP = new Set(["that", "this", "they", "them", "there", "their", "these", "those", "have", "with", "your", "what", "when", "which", "will", "very", "also", "then", "than", "from", "into", "about", "because", "would", "could", "should", "some", "more", "most", "much", "many", "only", "just", "like", "it's", "it’s", "here", "where", "does", "doesn't", "don't", "can't", "cannot", "been", "being", "were", "okay", "thank", "thanks", "today", "going", "know", "really"]);
+const topicWords = (s: string) => s.toLowerCase().replace(/[^a-z0-9'\s-]/g, " ").split(/[\s-]+/).filter((w) => w.length >= 4 && !TOPIC_STOP.has(w));
+const sameWord = (a: string, b: string) => a === b || (a.length >= 5 && b.length >= 5 && a.slice(0, 5) === b.slice(0, 5));
+
+/**
+ * Where the doctor stops talking about the subject after the planning document's last line (raw seconds), when that
+ * line gives only its start (2026-12-11: "00:40" is not the end of an Eagle syndrome Short whose doctor goes on
+ * explaining the surgery). From that line on, sentence by sentence (a sentence ends at ".?!" or a pause of 0.8 s): a
+ * sentence that uses a word of the document's lines or title, or follows straight on (under a second) from one that
+ * did, is kept. It stops at a pause of over 2.5 s before talk that is not about it, or at a second take: a sentence
+ * that says the first line again. Null without words after the line.
+ */
+/** How many of `a`'s words appear in `b` in the same order (longest common subsequence). */
+function inOrder(a: string[], b: string[]): number {
+  const dp = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++) dp[i][j] = a[i - 1] === b[j - 1] ? dp[i - 1][j - 1] + 1 : Math.max(dp[i - 1][j], dp[i][j - 1]);
+  return dp[a.length][b.length];
+}
+
+export function talkEnd(plan: Plan, words: Word[], from: number): number | null {
+  const topic = [...new Set([plan.title ?? "", plan.topic ?? "", ...plan.blocks.map((b) => b.text)].flatMap(topicWords))];
+  // The doctor's own opening words (after the first line's time): a second take says them again. Not the first line's
+  // words alone: "maybe it can be an Eagle syndrome" near the end names the topic without starting again.
+  const firstAt = plan.blocks.reduce((a, b) => (b.from < a.from ? b : a)).from;
+  const opening = words.filter((w) => w.start >= firstAt - 0.5 && w.start < from - 5).slice(0, 12).map((w) => w.text.toLowerCase().replace(/[^a-z0-9']/g, "")).filter((w) => w.length >= 2 && w !== "start");
+  const after = words.filter((w) => w.start >= from - 0.5 && w.text.trim());
+  if (!after.length) return null;
+  const sentences: Word[][] = [[]];
+  for (const [i, w] of after.entries()) {
+    const prev = after[i - 1];
+    if (prev && sentences.at(-1)!.length && (/[.?!]$/.test(prev.text) || w.start - prev.end >= 0.8)) sentences.push([]);
+    sentences.at(-1)!.push(w);
+  }
+  let end: number | null = null;
+  let prevEnd = from;
+  for (const s of sentences) {
+    const said = s.flatMap((w) => topicWords(w.text));
+    const related = said.some((w) => topic.some((t) => sameWord(t, w)));
+    const gap = s[0].start - prevEnd;
+    // The opening said again: a second take starts here.
+    // In order: at least 6 of the opening's first 8 words, in that order, in the sentence's first 20.
+    const plainSaid = s.slice(0, 20).map((w) => w.text.toLowerCase().replace(/[^a-z0-9']/g, ""));
+    const again = opening.length >= 6 && inOrder(opening.slice(0, 8), plainSaid) >= 6;
+    if (again) break;
+    if (related || (end !== null && gap < 1)) {
+      end = s.at(-1)!.end;
+      prevEnd = end;
+      continue;
+    }
+    if (gap > 2.5 || end !== null) break;
+  }
+  return end;
+}
+
+export function withBounds(plan: Plan, words: Word[] | null | undefined, fromWords: boolean, speech: { first: number; last: number }): Plan {
+  if (plan.start && plan.end) return plan;
+  let first: number | null = null;
+  let last: number | null = null;
+  if (fromWords) {
+    const said = (words ?? []).filter((w) => w.text.trim());
+    if (said.length) [first, last] = [said[0].start, said.at(-1)!.end];
+    // A translation's last words may end before the speech does: the sound tells.
+    if (said.length && (said.at(-1)!.translated || said.at(-1)!.lang)) last = speech.last;
+  } else if (plan.mode === "table" && plan.blocks.length) {
+    first = Math.min(...plan.blocks.map((b) => b.from));
+    const lastBlock = plan.blocks.reduce((a, b) => (b.from >= a.from ? b : a));
+    // The last line gives only its start ("00:40 Surgery Can Shorten the Elongated Bone"): the video does not end
+    // there; it runs while the doctor keeps talking about the subject (talkEnd), else to the end of the speech.
+    last = lastBlock.to !== null ? Math.max(...plan.blocks.map((b) => b.to ?? b.from)) : words?.length ? talkEnd(plan, words, lastBlock.from) : null;
+    if (last === null) return { ...plan, start: plan.start ?? (first > speech.first + TRIM_MIN ? { time: first, cue: null } : null) };
+  }
+  if (first === null || last === null || last <= first) return plan;
+  return {
+    ...plan,
+    start: plan.start ?? (first > speech.first + TRIM_MIN ? { time: first, cue: null } : null),
+    end: plan.end ?? (last < speech.last - TRIM_MIN ? { time: last, cue: null } : null),
+  };
+}
+
+/**
+ * closingThanks in the words as spoken (Hindi or Marathi, when written), else in the transcript. `byHand`: the cuts were
+ * made by hand, so only silence after the thank-you goes, never words.
+ */
+export function thanksEnd(segments: Segment[], said: { words?: Word[] | null; spoken?: Word[] | null; pauses: Pause[] }, byHand: boolean): number | null {
+  for (const words of [said.spoken, said.words]) {
+    const end = words?.length ? closingThanks(words, segments, said.pauses) : null;
+    if (end === null) continue;
+    const after = words!.some((w) => w.start >= end - 0.05 && segments.some((s) => (w.start + w.end) / 2 >= s.from && (w.start + w.end) / 2 <= s.to));
+    return byHand && after ? null : end;
+  }
+  return null;
 }
 
 export function buildTimeline(input: {
@@ -197,6 +576,8 @@ export function buildTimeline(input: {
   slidesWithMedia: number[];
   /** Kept raw ranges chosen in the Cuts tab; replaces the automatic ones. */
   segments?: Segment[] | null;
+  /** Where only someone off camera is heard: cut with the tidying. */
+  others?: OtherStretch[];
   /** Name plate times set by hand, in raw-recording seconds; replaces the automatic placement. */
   plateAt?: { from: number; to: number } | null;
   /**
@@ -208,18 +589,69 @@ export function buildTimeline(input: {
   brollAt?: Record<number, { from: number; to: number }> | null;
   /** Words spoken in the recording (whisper.cpp): subtitles start when their words are actually said. */
   words?: Word[] | null;
+  /** The same speech written in Hindi or Marathi, when it has been: a closing thank-you is looked for there first. */
+  spoken?: Word[] | null;
   /** Take out long pauses, fillers, repeats and false starts found in the transcript (default on). */
   tidy?: boolean;
   /** False: no name plate (Myth vs Fact introduces the doctor on its own card). */
   plate?: boolean;
+  /** Also cut like, so, you know, basically, actually, kind of (tidy.ts EXTRA_WORDS). */
+  extraFillers?: boolean;
+  /** Cut every pause down to a breath (tidy.ts tightPauses). */
+  tightPauses?: boolean;
+  /**
+   * Where the video starts and ends without Start and End lines: from the transcript, the first word said to the last
+   * (BG cut, long videos: the default for long); else from the first planning line to the last (Shorts). See withBounds.
+   */
+  endsFromWords?: boolean;
+  /** False: Shorts headings stay at their planned times instead of when they are said (see headingTimes). */
+  alignHeadings?: boolean;
+  /** Normal Shorts: each text in one shot, going with it at the cut (textInOneShot). */
+  textInShot?: boolean;
 }): Timeline {
-  const { plan, format } = input;
+  const { format } = input;
   if (input.words?.length) input = { ...input, words: settleWords(input.words, input.pauses) };
+  const plan = fillEnds(input.plan, input.words, input.duration);
   const ctx: Ctx = { pauses: input.pauses, duration: input.duration, warnings: [] };
   // Saved cuts keep their small gaps: a tidy cut of a filler can be a fifth of a second.
-  let segments = input.segments?.length ? mergeSegments(input.segments, 0.05) : keptSegments(plan, ctx);
+  let segments = input.segments?.length ? mergeSegments(input.segments, 0.05) : keptSegments(withBounds(plan, input.words, input.endsFromWords ?? format === "long", speechBounds(ctx)), ctx);
   // Cuts chosen by hand already include (or deliberately restore) the tidy cuts.
-  if (!input.segments?.length && input.tidy !== false && input.words?.length) segments = applyTidy(segments, findTidyCuts(input.words, input.pauses, segments));
+  if (!input.segments?.length && input.tidy !== false && input.words?.length)
+    segments = applyTidy(segments, findTidyCuts(input.words, input.pauses, segments, { extraFillers: input.extraFillers, tightPauses: input.tightPauses, others: input.others }));
+  // "Can I start?" at the beginning is not part of the video: up to the end of that sentence is cut. Not over cuts
+  // made by hand.
+  if (!input.segments?.length && input.words?.length) {
+    const start = openingCue(input.words, segments);
+    if (start !== null) {
+      const begun = segments.flatMap((s) => (s.to <= start ? [] : [{ ...s, from: Math.max(s.from, start) }])).filter((s) => s.to - s.from > 0.05);
+      if (begun.length) segments = begun;
+    }
+  }
+  // "Thank you" at the end is the end: what comes after it (talk to the crew, silence) is cut. Words put back after it by
+  // hand stay.
+  if (input.words?.length || input.spoken?.length) {
+    const end = thanksEnd(segments, input, !!input.segments?.length);
+    if (end !== null) {
+      const ended = segments.flatMap((s) => (s.from >= end ? [] : [{ ...s, to: Math.min(s.to, end) }])).filter((s) => s.to - s.from > 0.05);
+      if (ended.length) segments = ended;
+    }
+  }
+  // Start and end (the planning document's, or set by the editor): nothing before or after, for every type. A planning
+  // table's kept parts already start in the pause before the start and end after the end's words (keptSegments);
+  // a long-video script's parts and cuts made by hand are trimmed here.
+  if ((plan.start || plan.end) && (input.segments?.length || plan.mode === "script")) {
+    const from = plan.start?.time ?? 0;
+    // Never in the middle of a sentence, as when there are no cuts by hand.
+    const to = plan.end ? finishSentence(plan.end.time, input.words, ctx.pauses, ctx.duration) : Infinity;
+    const inRange = segments.flatMap((x) => (x.to <= from || x.from >= to ? [] : [{ ...x, from: Math.max(x.from, from), to: Math.min(x.to, to) }])).filter((x) => x.to - x.from > 0.05);
+    if (inRange.length) segments = inRange;
+    else ctx.warnings.push(`Nothing of the recording is between the start (${fmt(from)}) and the end${Number.isFinite(to) ? ` (${fmt(to)})` : ""}: check them.`);
+  }
+  segments = endWithSpeech(segments, input.words, ctx.pauses);
+  // Two finished sentences that open alike: never cut automatically, listed for the editor to decide.
+  if (input.words?.length)
+    for (const r of possibleRetakes(input.words, segments))
+      ctx.warnings.push(`Possible retake at ${fmt(r.at)}: “${r.first}” then “${r.second}”. Listen in the Cuts tab and cut the one to drop.`);
   const total = segments.reduce((s, x) => s + x.to - x.from, 0);
   const out = (raw: number) => toOutput(segments, raw);
   const inside = (raw: number) => segments.some((s) => raw >= s.from - 0.01 && raw <= s.to + 0.01);
@@ -228,18 +660,47 @@ export function buildTimeline(input: {
   const titleCards: TitleCard[] = [];
   const windows: { block: number; start: number; end: number }[] = [];
   let prevRaw = -Infinity;
+  // Shorts headings, all together: when each is said (headingTimes).
+  const headingAt = plan.mode !== "script" && input.words?.length && input.alignHeadings !== false ? headingTimes(plan, input.words) : null;
   plan.blocks.forEach((b, i) => {
     // Text only looks close to its planned time, so it never jumps onto the next point.
-    // Subtitles (a script of what is said) start when their words are said, found in the transcript. Shorts
-    // headings are not aligned: editors show a heading at the start of the point it introduces, not when its
-    // words are spoken (Shorts 2: aligning moved one 4 s later than the editor put it).
-    const said = input.words?.length && plan.mode === "script" && !b.titleCard ? alignStart(input.words, b.text, b.from) : null;
-    const from = said !== null && (b.to === null || said < b.to) ? said : b.from;
+    // Subtitles (a script of what is said) start when their words are said, found in the transcript. Shorts headings
+    // too (2026-12-11, the user's rule: the text comes as the doctor says it): see headingTimes.
+    const said =
+      input.words?.length && !b.titleCard && b.text ? (plan.mode === "script" ? alignStart(input.words, b.text, b.from) : (headingAt?.[i]?.at ?? null)) : null;
+    // A subtitle's words said after its planned end are another passage; a heading is said where it is said. Nor does
+    // a subtitle start before the line planned before it has ended (2026-12-14: "These risk factors include …" was
+    // found 2 s early in "… certain risk factors …", the end of the line before, which then had no time).
+    const prevTo = plan.mode === "script" ? plan.blocks.slice(0, i).reverse().find((p) => p.text && !p.titleCard)?.to : null;
+    const from =
+      said !== null && (b.to === null || said < b.to || plan.mode !== "script") && (prevTo === null || prevTo === undefined || said >= prevTo - 0.5) ? said : b.from;
     let rawStart = snapIn(ctx, from, undefined, [0.8]);
     // Two blocks must not snap onto the same pause.
     if (rawStart <= prevRaw + 0.2) rawStart = Math.max(from, prevRaw + 0.2);
     prevRaw = rawStart;
-    const rawEnd = holdUntil(ctx, b.to ?? b.from);
+    // Long videos: a subtitle ends when its last words are said, when they are found (align.ts alignSpan).
+    const spokenEnd = input.words?.length && plan.mode === "script" && !b.titleCard && b.text ? alignSpan(input.words, b.text, from)?.end : undefined;
+    // A heading moved to when it is said keeps its planned length from there.
+    // A Shorts line with only its start runs to the next line's time (the last line, to the end of the film).
+    const nextFrom = plan.blocks.slice(i + 1).find((n) => n.from > b.from)?.from;
+    const plannedEnd =
+      b.to === null
+        ? plan.mode === "script" || b.titleCard
+          ? b.from
+          : Math.max(from, nextFrom ?? ctx.duration)
+        : plan.mode === "script"
+          ? b.to
+          : Math.max(b.to, from + (b.to - b.from));
+    // A Shorts heading whose words were heard leaves once its point has been said (HEADING_HOLD after its sentence),
+    // shown at least HEADING_MIN; not still up until the next heading comes (2026-12-14).
+    const headingEnd = headingAt?.[i]?.end;
+    const heading = plan.mode !== "script" && !b.titleCard && !!b.text;
+    const rawEnd =
+      headingEnd !== undefined && from === headingAt?.[i]?.at
+        ? Math.max(headingEnd + HEADING_HOLD, rawStart + readTime(b.text))
+        : heading && headingAt
+          ? Math.min(Math.max(holdUntil(ctx, plannedEnd), rawStart + readTime(b.text)), rawStart + Math.max(HEADING_MAX_UNHEARD, readTime(b.text)))
+          : holdUntil(ctx, spokenEnd !== undefined && spokenEnd > rawStart ? spokenEnd : plannedEnd);
     if (!inside(rawStart) && !inside(rawEnd)) return;
     windows.push({ block: i, start: out(rawStart), end: Math.max(out(rawStart), out(rawEnd)) });
   });
@@ -253,7 +714,7 @@ export function buildTimeline(input: {
       return;
     }
     if (b.titleCard) {
-      titleCards.push({ block: w.block, text: b.titleCard, slide: b.slides[0]?.number ?? null, start: w.start, end: Math.max(w.end, w.start + 4) });
+      titleCards.push({ block: w.block, text: b.titleCard, keywords: b.keywords, slide: b.slides[0]?.number ?? null, start: w.start, end: Math.max(w.end, w.start + 4) });
     } else if (b.text || b.bullets.length) {
       panels.push({ block: w.block, start: w.start, end: w.end, text: b.text, keywords: b.keywords, bullets: b.bullets, ...(b.size && b.size !== 1 ? { size: b.size } : {}) });
     }
@@ -262,7 +723,7 @@ export function buildTimeline(input: {
   const titleSlides = new Set(titleCards.map((t) => t.slide));
   const lengths = input.brollLength ?? {};
   const brolls: BrollWindow[] = coverShortDoctorShots(
-    placeBrolls(plan, windows, input.slidesWithMedia, out, total, ctx, input.brollAt ?? {}, lengths, spokenSlots(plan, input.words)).filter((b) => !titleSlides.has(b.slide)),
+    placeBrolls(plan, windows, input.slidesWithMedia, out, total, ctx, input.brollAt ?? {}, lengths, brollSlots(plan, input.words, headingAt)).filter((b) => !titleSlides.has(b.slide)),
     lengths,
   );
   const plate =
@@ -284,8 +745,23 @@ export function buildTimeline(input: {
     }
   }
   if (plate) clearPlate(plate, panels, ctx);
+  // Nor a title card ("Centre OST"): only a plate placed by hand can meet one.
+  if (plate) {
+    for (let i = titleCards.length - 1; i >= 0; i--) {
+      const c = titleCards[i];
+      const left = outsidePlate(c, plate, MIN_CARD_BESIDE_PLATE);
+      if (left) Object.assign(c, left);
+      else {
+        titleCards.splice(i, 1);
+        ctx.warnings.push(`The title card “${c.text.slice(0, 40)}” is left out: it would be on screen with the name plate. Move the plate if it should show.`);
+      }
+    }
+  }
   // The doctor is on screen while the name plate is: b-roll gives way to it.
   if (plate) brollsAroundPlate(plate, brolls, ctx);
+  brollToTheEnd(brolls, [total], plate);
+  if (format === "short") cutsToText(panels, brolls, plate, lengths);
+  if (format === "short" && input.textInShot) textInOneShot(panels, brolls, plate, total);
   return {
     format,
     duration: round(total),
@@ -295,7 +771,81 @@ export function buildTimeline(input: {
     titleCards: titleCards.map(roundTimes),
     plate: plate && roundTimes(plate),
     warnings: ctx.warnings,
+    ...(format === "short" && input.textInShot ? { textInShot: true } : {}),
   };
+}
+
+/** A cut this soon after a text has come in is moved to it (seconds). */
+const CUT_TO_TEXT = 0.7;
+
+/**
+ * Shorts: a b-roll that starts (or gives way) just after a text has come in does so with the text, so words and picture
+ * change together. A text up over a cut stays where it is (film.ts draws it over the transition). Times set by hand stay.
+ */
+function cutsToText(panels: Panel[], brolls: BrollWindow[], plate: { start: number; end: number } | null, lengths: Record<number, number>): void {
+  brolls.sort((a, b) => a.start - b.start);
+  const textAt = (t: number) => panels.find((p) => p.start < t - 0.02 && t - p.start <= CUT_TO_TEXT && p.end > t + 0.02)?.start;
+  brolls.forEach((b, i) => {
+    if (b.byHand) return;
+    const prev = brolls[i - 1];
+    const start = textAt(b.start);
+    if (start !== undefined) {
+      const joined = !!prev && prev.end > start - 0.02;
+      const free = !plate || plate.end <= start || plate.start >= b.end;
+      if (free && !(joined && (prev.byHand || start - prev.start < SHARED_MIN))) {
+        if (joined) prev.end = start;
+        // Never longer than its clip.
+        b.end = Math.min(b.end, start + (lengths[b.slide] ?? Infinity));
+        b.start = start;
+      }
+    }
+    const next = brolls[i + 1];
+    const end = next && next.start <= b.end + 0.02 ? undefined : textAt(b.end);
+    if (end !== undefined && end - b.start >= SHARED_MIN) b.end = end;
+  });
+}
+
+/** Seconds a Shorts text needs to be read. */
+const shotRead = (text: string) => Math.min(3, Math.max(1.5, text.split(/\s+/).length * 0.3));
+
+/**
+ * Normal Shorts (the user's rule, 2026-12-18): a text belongs to one shot, the doctor or a b-roll, and goes with it at
+ * the cut (film.ts draws it under the transition). It is kept in the shot it is up in the longest and ends (or starts)
+ * with that shot; when that leaves too little time to read it, it gets more of the same shot, up to the text either
+ * side of it. Other types keep a text still over the cut instead.
+ */
+export function textInOneShot(panels: Panel[], brolls: BrollWindow[], plate: { start: number; end: number } | null, total: number): void {
+  const cuts = slideTimes(brolls, total);
+  if (!cuts.length) return;
+  const edges = [0, ...cuts, total];
+  const shots = edges.slice(1).map((end, i) => ({ start: edges[i], end }));
+  panels.sort((a, b) => a.start - b.start);
+  panels.forEach((p, i) => {
+    if (!cuts.some((c) => p.start < c - 0.02 && p.end > c + 0.02)) return;
+    const need = Math.min(shotRead(p.text), Math.max(1.5, p.end - p.start));
+    const before = panels[i - 1]?.end ?? -Infinity;
+    const after = panels[i + 1]?.start ?? Infinity;
+    const choices = shots.flatMap((s) => {
+      const up = Math.min(p.end, s.end) - Math.max(p.start, s.start);
+      if (up <= 0.02) return [];
+      // The room it has in this shot: not over another text, nor the name plate.
+      let lo = Math.max(s.start, before + 0.05), hi = Math.min(s.end, after - 0.05);
+      if (plate && plate.start < hi && plate.end > lo) {
+        if (p.start >= plate.start) lo = Math.max(lo, plate.end + 0.05);
+        else hi = Math.min(hi, plate.start - 0.05);
+      }
+      let start = Math.max(p.start, lo), end = Math.min(p.end, hi);
+      if (end - start < need) end = Math.min(hi, Math.max(end, start + need));
+      if (end - start < need) start = Math.max(lo, end - need);
+      return end - start > 0.3 ? [{ start, end, up, reads: Math.min(1, (end - start) / need) }] : [];
+    });
+    // Where it can be read; among those, where it was up the longest.
+    const best = choices.sort((a, b) => (Math.abs(b.reads - a.reads) > 0.15 ? b.reads - a.reads : b.up - a.up))[0];
+    if (best) {
+      p.start = round(best.start);
+      p.end = round(best.end);
+    }
+  });
 }
 
 function placeBrolls(
@@ -421,6 +971,19 @@ function placePlate(
     // no b-roll, so the doctor is on screen with their name and the b-roll still plays. (If there is none, the
     // b-roll gives way to the plate: brollsAroundPlate.)
     const earliest = (intro?.start ?? 0) + 0.7;
+    // The doctor's introduction is where the plate belongs (the long sample, and the editors' reference: name plate
+    // while the doctor says who they are, then the title card). When it is shorter than the whole plate, the plate opens
+    // and closes faster to fit (down to MIN_PACE, the complete plate still up 2 s) rather than moving onto the
+    // subtitles, which it would push off the screen (2026-12-14).
+    if (intro) {
+      const limit = Math.min(total, ...[...cards, ...brolls].filter((x) => x.end > earliest).map((x) => x.start));
+      const len = Math.min(want, limit - 0.1 - earliest);
+      const motion = PLATE_IN.long + PLATE_OUT.long;
+      if (len >= motion * MIN_PACE + 2 && !overlaps(brolls, earliest, earliest + len)) {
+        const pace = Math.min(1, Math.max(MIN_PACE, (len - PLATE_FULL_VIEW) / motion));
+        return { start: earliest, end: earliest + len, ...(pace < 1 ? { pace: Math.round(pace * 1000) / 1000 } : {}) };
+      }
+    }
     const fits = (s: number) => !overlaps(brolls, s, s + want) && s + want <= (cards.find((c) => c.end > s)?.start ?? total);
     const start = [earliest, ...brolls.map((b) => b.end + 0.1)].filter((s) => s >= earliest).sort((a, b) => a - b).find(fits) ?? earliest;
     const limit = cards.find((c) => c.end > start)?.start ?? total;
@@ -449,11 +1012,30 @@ function placePlate(
   if (intro && free(intro.start)) return span(intro.start, want);
   if (clear !== undefined) return { start: clear, end: clear + want };
   // Text everywhere: start right after a text panel finishes (later text waits for the plate to close).
-  const afterText = panels.map((x) => x.end + 0.1).find((s) => (!intro || s >= intro.start) && free(s, Math.min(want, total - s)) && total - s >= PLATE_IN.short * MIN_PACE + PLATE_OUT.short * MIN_PACE + 2);
+  const afterTextFull = panels.map((x) => x.end + 0.1).find((s) => (!intro || s >= intro.start) && free(s, Math.min(want, total - s)) && total - s >= PLATE_IN.short * MIN_PACE + PLATE_OUT.short * MIN_PACE + 2);
+  const afterText = afterTextFull;
   if (afterText !== undefined) {
     const len = Math.min(want, total - afterText);
     const pace = Math.min(1, Math.max(MIN_PACE, (len - PLATE_FULL_VIEW) / (PLATE_IN.short + PLATE_OUT.short)));
     return { ...span(afterText, len), ...(pace < 1 ? { pace: Math.round(pace * 1000) / 1000 } : {}) };
+  }
+  // The doctor is on screen only briefly between b-roll: a heading shows while it is said (at least TEXT_BEFORE_PLATE),
+  // then the plate takes the rest of that stretch and the heading is cut short (makeRoomForPlate). Before, the plate
+  // took the whole stretch and the heading waited for it: the epilepsy Short's first heading, said at 0.2 s, came at
+  // 6.6 s.
+  const motionShort = PLATE_IN.short + PLATE_OUT.short;
+  for (const p of panels) {
+    const s = p.start + TEXT_BEFORE_PLATE + 0.05;
+    if (intro && s < intro.start) continue;
+    if (hard.some((h) => h.start <= s && h.end > s)) continue;
+    // Only where b-roll closes the stretch: elsewhere the text keeps its time and the plate waits as before.
+    const after = hard.filter((h) => h.start > s);
+    if (!after.length) continue;
+    const limit = Math.min(total, ...after.map((h) => h.start)) - 0.05;
+    const len = Math.min(want, limit - s);
+    if (len < motionShort * MIN_PACE + 2) continue;
+    const pace = Math.min(1, Math.max(MIN_PACE, (len - PLATE_FULL_VIEW) / motionShort));
+    return { ...span(s, len), ...(pace < 1 ? { pace: Math.round(pace * 1000) / 1000 } : {}) };
   }
   const any = order.find((s) => free(s));
   if (any !== undefined) return span(any, want);
@@ -491,6 +1073,9 @@ function platePlacedByHand(at: { from: number; to: number }, out: (raw: number) 
   return { start: round(start), end: round(end), ...(pace < 1 ? { pace: Math.round(pace * 1000) / 1000 } : {}) };
 }
 
+/** How long a heading shows before the plate when they share a short stretch of the doctor (seconds). */
+const TEXT_BEFORE_PLATE = 1.5;
+
 /** Shortest time the complete plate shows (the samples show it ≈ 1.2 s; 2 s is preferred). */
 const MIN_FULL_VIEW = 1.2;
 /** Fastest the plate may open and close to fit a short text-free stretch (half its normal time). */
@@ -517,10 +1102,14 @@ function freeStretch(busy: { start: number; end: number }[], total: number, intr
   const passes: { minPace: number; minFull: number; pick: "intro" | "longest" }[] = [
     { minPace: MIN_PACE, minFull: 2, pick: "intro" },
     { minPace: MIN_PACE, minFull: MIN_FULL_VIEW, pick: "intro" },
-    { minPace: GAP_MIN_PACE, minFull: MIN_FULL_VIEW, pick: "longest" },
+    // The earliest that fits (2026-12-14: the longest had put it in the middle of the Eagle syndrome Short).
+    { minPace: GAP_MIN_PACE, minFull: MIN_FULL_VIEW, pick: "intro" },
   ];
+  // Not in the last 40 % of the film while an earlier stretch can take it, playing faster if it must (2026-12-14: the
+  // plate had gone to the end of the Eagle syndrome Short, over the doctor's closing words).
+  for (const early of [true, false])
   for (const p of passes) {
-    const fits = gaps.map((g) => fit(g, p.minPace, p.minFull)).filter((f): f is { start: number; len: number; minPace: number } => !!f);
+    const fits = gaps.map((g) => fit(g, p.minPace, p.minFull)).filter((f): f is { start: number; len: number; minPace: number } => !!f && (!early || f.start <= total * PLATE_LATEST));
     const best =
       p.pick === "longest"
         ? fits.sort((a, b) => b.len - a.len)[0]
@@ -532,6 +1121,9 @@ function freeStretch(busy: { start: number; end: number }[], total: number, intr
   }
   return null;
 }
+
+/** Latest share of a Short's length the name plate starts at, while an earlier stretch can take it. */
+const PLATE_LATEST = 0.6;
 
 /** Shortest piece of b-roll kept when the name plate cuts into it. */
 const MIN_BROLL_LEFT = 1;
@@ -581,6 +1173,39 @@ export function coverShortDoctorShots(brolls: BrollWindow[], lengths: Record<num
   return list;
 }
 
+/** A moment this short of the doctor after the last b-roll is covered by it (seconds). */
+export const LAST_DOCTOR_SHOT = 1.2;
+
+/**
+ * When b-roll is the last thing shown, the film ends on it (the user's rule, 2026-12-17): the doctor no longer comes back
+ * for a fraction of a second before the end screen, or a question card (`ends`). A clip that is too short holds its last
+ * picture for that moment. Also for times set by hand: no one means a flash. Not over the name plate.
+ */
+export function brollToTheEnd(brolls: BrollWindow[], ends: number[], plate: { start: number; end: number } | null = null): void {
+  for (const end of ends) {
+    const last = brolls.filter((b) => b.start < end - 0.05).sort((a, b) => b.end - a.end)[0];
+    if (!last) continue;
+    const gap = end - last.end;
+    if (gap > 0 && gap < LAST_DOCTOR_SHOT && !(plate && plate.end > last.end && plate.start < end)) last.end = round(end);
+  }
+}
+
+/** Shortest time a title card shows when the name plate takes part of its time. */
+const MIN_CARD_BESIDE_PLATE = 1.5;
+
+/**
+ * No subtitle or on-screen text shows while the name plate is up, in every type of video (the editors, 2026-12-15).
+ * The part of `x` clear of the plate: after it if at least `min` seconds are left there, else before it, else null.
+ */
+export function outsidePlate(x: { start: number; end: number }, plate: { start: number; end: number } | null, min: number): { start: number; end: number } | null {
+  if (!plate || x.start >= plate.end || x.end <= plate.start) return { start: x.start, end: x.end };
+  const after = round(plate.end + 0.05);
+  const before = round(plate.start - 0.05);
+  if (x.end - after >= min) return { start: after, end: x.end };
+  if (before - x.start >= min) return { start: x.start, end: before };
+  return null;
+}
+
 /**
  * Last check: no text on screen while the name plate is. Text that still overlaps it keeps the part outside the
  * plate (after it, else before it) if at least 0.3 s long, else it is left out and the editor is told.
@@ -614,7 +1239,9 @@ const MIN_TEXT_AFTER_PLATE = 1.2;
 function makeRoomForPlate(plate: { start: number; end: number; pace?: number }, panels: Panel[], total: number, fixed = false) {
   const motion = PLATE_IN.short + PLATE_OUT.short;
   const shortest = motion * MIN_PACE + 2;
-  const first = panels.find((p) => p.end > plate.start && p.start < plate.end);
+  // Text that was already on screen a while before the plate opens is cut short; text that would start under it waits.
+  const before = (p: Panel) => p.start <= plate.start - TEXT_BEFORE_PLATE + 0.01;
+  const first = panels.find((p) => p.end > plate.start && p.start < plate.end && !before(p));
   // If waiting would leave the first text too little time, end the plate sooner (it still shows 2 s complete).
   if (!fixed && first && first.end - plate.end - 0.05 < MIN_TEXT_AFTER_PLATE) {
     const end = Math.max(plate.start + shortest, first.end - MIN_TEXT_AFTER_PLATE - 0.05);
@@ -626,6 +1253,10 @@ function makeRoomForPlate(plate: { start: number; end: number; pace?: number }, 
   }
   panels.forEach((p, i) => {
     if (p.start >= plate.end || p.end <= plate.start) return;
+    if (before(p)) {
+      p.end = plate.start - 0.05;
+      return;
+    }
     const next = panels[i + 1];
     const start = plate.end + 0.05;
     const end = Math.max(p.end, Math.min(start + MIN_TEXT_AFTER_PLATE, next ? next.start - 0.05 : total));

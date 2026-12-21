@@ -1,4 +1,4 @@
-import type { Colour } from "./settings";
+import { BLACKS_PIVOT, type Colour } from "./settings";
 
 /** Picture measurements of the doctor's shot (FFmpeg signalstats, 8-bit YUV), averaged over a few frames. */
 export type PictureStats = {
@@ -48,6 +48,74 @@ export function enhanceFrom(s: PictureStats): Pick<Colour, "temperature" | "expo
   const t = (du - dv) / 24;
   const temperature = Math.abs(t) < 0.1 ? 0 : clamp(0.2 * t, -0.25, 0.25);
   return { exposure: round(exposure), contrast: round(contrast), saturation: round(saturation), temperature: round(temperature) };
+}
+
+/**
+ * What the Fortis Hospitals Mumbai channel's films look like, measured on the reference films (Shorts 1 and 2, the
+ * long video, Myth vs Fact, BG cut; faces found by the face detector) and against the raw recordings behind three
+ * of them:
+ * - blacks deepened: the darkest tenth of the picture comes down by a quarter (long 113 → 90, Shorts 2 57 → 39);
+ * - whites left where they are (223–248) and nothing made darker;
+ * - skin at brightness 113–135 and colour strength 13–37 (raw recordings run richer, ≈ 40, and are toned down);
+ * - skin warmth (red minus blue difference) 15–52; warmer skin is cooled (Myth vs Fact raw 57 → films ≈ 43).
+ */
+export const CHANNEL = {
+  /** The darkest tenth of the picture is brought down to this share when it sits above `liftedBlacks`. */
+  blacks: 0.75,
+  // The channel's films sit at 33–48; the raw recordings behind them at 52–57.
+  liftedBlacks: 50,
+  /** Whites under `dullWhites` (90th percentile; the channel's films go down to 199) are brought up to `whites`. */
+  dullWhites: 190,
+  whites: 205,
+  /** Skin brightness: a face darker than `skinLow` (under the channel's darkest, 113) is lifted towards `skinTarget`. */
+  skinLow: 108,
+  skinTarget: 118,
+  /** Skin colour strength: outside this band it is moved towards it. */
+  skinSat: { low: 12, high: 34, target: 30 },
+  /** Skin warmth (V − U of the face): outside this band it is moved most of the way back into it. */
+  skinWarmth: { low: 15, high: 50 },
+};
+
+/** The measurements the channel look works from: the frame's tones and, when a face was found, its skin. */
+export type LookStats = { frame: { ylow: number; yhigh: number; satavg: number; uavg: number; vavg: number; yavg: number }; skin: { y: number; sat: number; u: number; v: number } | null };
+
+/**
+ * Slider settings that bring a shot to the channel's look (CHANNEL), in the same maths as `lutyuv`: exposure is a
+ * 2^e gain (only ever a lift: dull whites, a dark face); Blacks lowers the shadows below skin (settings.ts `deepen`)
+ * so the darkest tenth comes down to CHANNEL.blacks of itself while black, skin and whites stay; saturation scales
+ * colour by 1 + s; temperature moves V − U by 24 per unit. Never makes the whites or a face darker. Without a face,
+ * the picture's own measurements (enhanceFrom) with the same Blacks.
+ */
+export function channelLook(m: LookStats): Pick<Colour, "temperature" | "exposure" | "contrast" | "saturation" | "blacks"> {
+  const C = CHANNEL;
+  const f = m.frame;
+  const lo = f.ylow, hi = Math.max(f.yhigh, lo + 20);
+  const s = m.skin;
+  // Lift: dull whites up to CHANNEL.whites, a dark face up to CHANNEL.skinTarget; the whites never past 245.
+  let g = 1;
+  if (hi < C.dullWhites) g = Math.max(g, C.whites / hi);
+  if (s && s.y < C.skinLow) g = Math.max(g, C.skinTarget / s.y);
+  g = Math.min(g, Math.max(1, 245 / hi));
+  const exposure = clamp(Math.log2(g), 0, 0.5);
+  const blacks = blacksFor(lo * Math.pow(2, exposure));
+  if (!s) return { ...enhanceFrom({ yavg: f.yavg, ylow: f.ylow, yhigh: f.yhigh, satavg: f.satavg, uavg: f.uavg, vavg: f.vavg }), blacks };
+  const contrast = 0;
+  // Skin colour strength into its band.
+  const S = C.skinSat;
+  const saturation = s.sat > S.high ? clamp(S.target / s.sat - 1, -0.25, 0) : s.sat < S.low ? clamp(S.target / Math.max(1, s.sat) - 1, 0, 0.3) : 0;
+  // Skin warmth into its band: most of the way (60 %), at most ±0.3.
+  const W = C.skinWarmth;
+  const warmth = s.v - s.u;
+  const temperature = warmth > W.high ? clamp((-(warmth - W.high) * 0.6) / 24, -0.3, 0) : warmth < W.low ? clamp(((W.low - warmth) * 0.6) / 24, 0, 0.3) : 0;
+  return { exposure: round(exposure), contrast: round(contrast), saturation: round(saturation), temperature: round(temperature), blacks: round(blacks) };
+}
+
+/** Blacks strength that brings a lifted darkest tenth (`lo`) down to CHANNEL.blacks of itself (0 when not lifted). */
+function blacksFor(lo: number): number {
+  const C = CHANNEL;
+  if (lo <= C.liftedBlacks || lo >= BLACKS_PIVOT - 4) return 0;
+  // deepen(lo, b) = lo − b·(P − lo)(lo − 16)/(P − 16) = blacks·lo.
+  return clamp(((1 - C.blacks) * lo * (BLACKS_PIVOT - 16)) / ((BLACKS_PIVOT - lo) * (lo - 16)), 0, 1);
 }
 
 /** Averages the stats of several frames. */

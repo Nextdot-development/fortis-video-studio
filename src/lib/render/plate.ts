@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { brandFile, manifest } from "@/lib/brand/assets";
+import { hospitalLine } from "@/lib/brand/hospitals";
 import type { Speaker } from "@/lib/plan/types";
 import { fontFor } from "./fonts";
 import { advance, glyphRun, pathData, rasterSvg } from "./text";
@@ -20,11 +21,18 @@ export const GEOM = {
   details: { x: 816, size: 27, firstBaseline: 527, pitch: 30, rightPad: 55 },
 };
 
-/** Where the samples put the layer: scale and offset of the .mov space in the film. */
+/** Where the layer goes: scale and offset of the .mov space in the film. */
 export const PLACE: Record<Format, { scale: number; x: number; y: number }> = {
   short: { scale: 0.79, x: -171, y: 976 },
-  long: { scale: 1, x: -294, y: 298 },
+  // Measured on the channel's Breast Cancer film (the user's reference, 2026-12-17): three quarters of the first sample's size.
+  long: { scale: 0.75, x: -128, y: 491 },
 };
+
+/**
+ * The long plate's own lettering and width (the same reference): at three quarters the name and details would be too small,
+ * so they are drawn larger within it, and the white plate reaches further.
+ */
+const LONG_PLATE = { minRight: 1500, name: { size: 46.6, maxWidth: 420 }, details: { x: 840, size: 28, firstBaseline: 531, pitch: 38 } };
 
 /** [start, end, ease power] in seconds; power 1 is linear, 2–3 an ease-out (fast start, gentle stop). */
 type Span = [number, number, number?];
@@ -128,17 +136,67 @@ export type PlateText = { name: string; lines: string[] };
 export function plateText(s: Speaker): PlateText {
   return {
     name: (s.name ?? "").toUpperCase(),
-    lines: [s.designation, s.regNo ? `Reg. No: ${s.regNo}` : null, s.organisation].filter((x): x is string => !!x?.trim()),
+    lines: [s.designation, s.regNo ? `Reg. No: ${s.regNo}` : null, hospitalLine(s.organisation)].filter((x): x is string => !!x?.trim()),
   };
 }
 
-const plateRight = (detailsFont: ReturnType<typeof fontFor>["font"], lines: string[]) =>
-  Math.max(GEOM.plate.minRight, GEOM.details.x + Math.max(0, ...lines.map((l) => advance(detailsFont, l, GEOM.details.size))) + GEOM.details.rightPad);
+type Font = ReturnType<typeof fontFor>["font"];
+
+/** Film pixels kept clear between the plate and the edge of the frame. */
+const PLATE_MARGIN = 24;
+/** Widths of the frame per format (film pixels). */
+const FRAME_W: Record<Format, number> = { short: 1080, long: 1920 };
+
+/** A line in two at the word break that makes the longer half shortest ("Director- Multi-organ Transplant / & …"). */
+function splitLine(font: Font, line: string, size: number): string[] {
+  const words = line.split(" ");
+  if (words.length < 2) return [line];
+  let best: [string, string] = [line, ""];
+  let bestW = Infinity;
+  for (let i = 1; i < words.length; i++) {
+    const a = words.slice(0, i).join(" "), b = words.slice(i).join(" ");
+    const w = Math.max(advance(font, a, size), advance(font, b, size));
+    if (w < bestW) [best, bestW] = [[a, b], w];
+  }
+  return best;
+}
+
+export type PlateLayout = { lines: string[]; size: number; firstBaseline: number; pitch: number; right: number };
+
+/**
+ * The details as drawn (2026-12-11): the plate never goes past the frame (PLATE_MARGIN from its right edge). A line
+ * too long for that is split in two; four or more lines sit closer, still above the underline (smaller from five);
+ * a line still too wide is made smaller. Up to three short lines: as measured from the samples.
+ */
+export function plateLayout(font: Font, lines: string[], format: Format): PlateLayout {
+  const G = format === "long" ? { ...GEOM.details, ...LONG_PLATE.details } : GEOM.details;
+  const minRight = format === "long" ? LONG_PLATE.minRight : GEOM.plate.minRight;
+  const P = PLACE[format];
+  const maxRight = (FRAME_W[format] - PLATE_MARGIN - P.x) / P.scale;
+  const maxText = maxRight - G.rightPad - G.x;
+  let size = G.size;
+  const out = lines.flatMap((l) => (advance(font, l, size) > maxText ? splitLine(font, l, size) : [l]));
+  let firstBaseline = G.firstBaseline;
+  let pitch = G.pitch;
+  // Three lines: a little closer, so the last stays clear of the underline.
+  if (out.length === 3) pitch = Math.min(pitch, 36);
+  if (out.length > 3) {
+    // Between the name bar (its bottom at 482) and the underline (623).
+    firstBaseline = 506;
+    pitch = Math.min(GEOM.details.pitch, (598 - firstBaseline) / (out.length - 1));
+    size = Math.min(size, pitch * 0.9);
+  }
+  const widest = Math.max(0, ...out.map((l) => advance(font, l, size)));
+  if (widest > maxText) size *= maxText / widest;
+  const right = Math.min(maxRight, Math.max(minRight, G.x + Math.max(0, ...out.map((l) => advance(font, l, size))) + G.rightPad));
+  return { lines: out, size, firstBaseline, pitch, right };
+}
 
 const f2 = (v: number) => v.toFixed(2);
 
 /** One frame as SVG content in .mov coordinates. */
-function frameSvg(st: PlateState, text: PlateText, right: number, hexHref: string, format: Format): string {
+function frameSvg(st: PlateState, text: PlateText, layout: PlateLayout, hexHref: string, format: Format): string {
+  const right = layout.right;
   const G = GEOM;
   const parts: string[] = [];
   if (st.open > 0.005) {
@@ -148,8 +206,8 @@ function frameSvg(st: PlateState, text: PlateText, right: number, hexHref: strin
     const d = (G.plate.cy - G.plate.top) * G.plate.slope;
     const points = `${left},${G.plate.cy} ${left + d},${G.plate.top} ${r - d},${G.plate.top} ${r},${G.plate.cy} ${r - d},${G.plate.bottom} ${left + d},${G.plate.bottom}`;
     const { font } = fontFor(format === "short" ? "shortDetails" : "longDetails");
-    const paths = text.lines
-      .map((l, i) => pathData(glyphRun(font, l, G.details.x, G.details.firstBaseline + i * G.details.pitch, G.details.size).path))
+    const paths = layout.lines
+      .map((l, i) => pathData(glyphRun(font, l, format === "long" ? LONG_PLATE.details.x : G.details.x, layout.firstBaseline + i * layout.pitch, layout.size).path))
       .join(" ");
     parts.push(
       `<clipPath id="pc"><polygon points="${points}"/></clipPath>`,
@@ -165,9 +223,10 @@ function frameSvg(st: PlateState, text: PlateText, right: number, hexHref: strin
     const mid = (b.top + b.bottom) / 2;
     const cx = (b.left + b.right) / 2;
     const { font } = fontFor("plateName");
-    let size = G.name.size;
+    const N = format === "long" ? LONG_PLATE.name : G.name;
+    let size: number = N.size;
     const full = advance(font, text.name, size);
-    if (full > G.name.maxWidth) size *= G.name.maxWidth / full;
+    if (full > N.maxWidth) size *= N.maxWidth / full;
     const fullBox = glyphRun(font, text.name, 0, 0, size).path.getBoundingBox();
     const nameX = cx - (fullBox.x1 + fullBox.x2) / 2;
     const capH = (font.charToGlyph("H").getBoundingBox().y2 / font.unitsPerEm) * size;
@@ -221,7 +280,8 @@ export async function plateLayer(opts: {
   if (!hexFile) throw new Error("Name plate artwork missing. Run `npm run brand:import` again.");
   const hexHref = `data:image/png;base64,${(await readFile(brandFile(hexFile))).toString("base64")}`;
   const text = plateText(opts.speaker);
-  const right = plateRight(fontFor(opts.format === "short" ? "shortDetails" : "longDetails").font, text.lines);
+  const layout = plateLayout(fontFor(opts.format === "short" ? "shortDetails" : "longDetails").font, text.lines, opts.format);
+  const right = layout.right;
   const P = PLACE[opts.format];
   const duration = opts.end - opts.start;
   const [num, den = "1"] = opts.fps.split("/");
@@ -235,7 +295,7 @@ export async function plateLayer(opts: {
   const drawn = new Map<string, ReturnType<typeof rasterSvg>>();
   for (let i = 0; i < frames; i++) {
     const st = plateState(i / fps, duration, opts.format, opts.pace ?? 1);
-    const content = `<g transform="matrix(${P.scale} 0 0 ${P.scale} ${P.x} ${P.y})">${frameSvg(st, text, right, hexHref, opts.format)}</g>`;
+    const content = `<g transform="matrix(${P.scale} 0 0 ${P.scale} ${P.x} ${P.y})">${frameSvg(st, text, layout, hexHref, opts.format)}</g>`;
     const r = drawn.get(content) ?? rasterSvg(content, area);
     drawn.set(content, r);
     left = r.left;

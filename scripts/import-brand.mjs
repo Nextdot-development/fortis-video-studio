@@ -1,6 +1,7 @@
 // Copies the brand files the renderer needs from fortis_assests/ into storage/brand/ and writes manifest.json.
 // Usage: npm run brand:import [path-to-assets-folder]
 import { copyFile, mkdir, readdir, stat, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
 import ffprobe from "ffprobe-static";
@@ -69,6 +70,13 @@ for (const name of (await readdir(musicDir)).sort()) {
   manifest.music.push({ file: dest, name: name.replace(/\.[^.]+$/, ""), duration: Math.round(duration(path.join(OUT, dest)) * 10) / 10 });
 }
 
+// BG cut's own music (fortis_assests/bgcut_bgmusic.mpeg): kept apart from the track list, so only BG cut uses it.
+const bgcutMusic = path.join(SRC, "bgcut_bgmusic.mpeg");
+if (existsSync(bgcutMusic)) {
+  const dest = await put("bgcut_bgmusic.mpeg", "music/bgcut_bgmusic.mp3");
+  manifest.bgcutMusic = { file: dest, name: "BG cut music", duration: Math.round(duration(path.join(OUT, dest)) * 10) / 10 };
+}
+
 /** Second at which a short sound is loudest (20 ms steps), so its peak can be placed on the cut. */
 async function loudestMoment(file) {
   const pcm = execFileSync((await import("ffmpeg-static")).default, ["-v", "error", "-i", file, "-ac", "1", "-ar", "8000", "-f", "f32le", "-"], { maxBuffer: 1 << 28 });
@@ -82,8 +90,23 @@ async function loudestMoment(file) {
   return Math.round(at * 1000) / 1000;
 }
 
-// Myth vs Fact: background, title art and question marks.
-manifest.myth = await (await import("./import-myth.mjs")).importMyth(SRC, OUT);
+// Testimonial told by the doctor: the "Stay tuned for Part 2" card's background (light grey glow, diagonal stripes), from
+// its sample at 66.4 s, before the words come in. The corner logo the sample has is covered by ours in the film.
+const storySample = path.resolve("public/brand/patient_testimonial_by_doctor.mp4");
+if (existsSync(storySample)) {
+  const ff = (await import("ffmpeg-static")).default;
+  await mkdir(path.join(OUT, "doctor-story"), { recursive: true });
+  execFileSync(ff, ["-v", "error", "-y", "-ss", "66.4", "-i", storySample, "-frames:v", "1", path.join(OUT, "doctor-story", "part-background.png")]);
+}
+
+// Myth vs Fact: background, title art, question marks and its music.
+const myth = await import("./import-myth.mjs");
+manifest.myth = await myth.importMyth(SRC, OUT);
+manifest.mythMusic = await myth.importMythMusic(SRC, OUT);
+// Guard of Honour: its music.
+manifest.guardMusic = await (await import("./import-guard.mjs")).importGuardMusic(SRC, OUT);
+// Patient testimonial end cards (#VoicesOfRecovery).
+manifest.testimonialEnd = await (await import("./import-testimonial.mjs")).importTestimonial(SRC, OUT);
 
 await writeFile(path.join(OUT, "manifest.json"), JSON.stringify(manifest, null, 2));
 console.log(`Brand files copied to ${OUT}: ${Object.keys(manifest.hospitals).length} hospitals, ${manifest.music.length} music tracks${manifest.transitionSound ? ", transition sound" : ""}.`);

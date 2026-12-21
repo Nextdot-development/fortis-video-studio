@@ -1,5 +1,7 @@
 import type { Pause } from "@/lib/media/audio";
+import { visibleLength } from "@/lib/subtitle-language";
 import type { Word } from "@/lib/media/transcribe";
+import { lastThanks } from "./thanks";
 import type { Segment } from "./timeline";
 
 /**
@@ -150,7 +152,8 @@ export function findAnswers(words: Word[], questions: MythQuestion[], pauses: Pa
   for (let i = 0; i < questions.length; i++) {
     const own = questions[i].answer;
     if (own && own.to > own.from) {
-      out.push({ from: own.from, to: own.to });
+      // Times from the planning sheet may run "to the end": kept inside the recording.
+      out.push({ from: own.from, to: Math.min(own.to, duration) });
       cursor = Math.max(cursor, words.findIndex((w) => w.start >= own.to));
       if (cursor < 0) cursor = words.length;
       continue;
@@ -230,7 +233,8 @@ function trimChatter(words: Word[], from: number, pauses: Pause[], duration: num
   for (let k = 1; k < tail.length; k++) {
     const gap = tail[k].start - tail[k - 1].end;
     const rest = tail.at(-1)!.end - tail[k].start;
-    if (gap >= 1 && rest < 5) {
+    // A goodbye is not chatter: the video ends after it (closingThanks).
+    if (gap >= 1 && rest < 5 && lastThanks(tail.slice(k), pauses) < 0) {
       const p = pauses.find((x) => x.start >= tail[k - 1].end - 0.2 && x.start <= tail[k].start);
       return Math.min(duration, round((p ? p.start : tail[k - 1].end) + 0.25));
     }
@@ -267,7 +271,7 @@ export function captionChunks(words: Word[], segments: Segment[], out: (raw: num
     const prev = cur.at(-1);
     const text = [...cur, w].map((x) => x.text).join(" ");
     const crosses = prev && breaks.some((b) => out(prev.end) <= b + 0.001 && out(w.start) >= b - 0.001);
-    if (prev && (cur.length >= 3 || text.length > 22 || /[.,?!;:]$/.test(prev.text) || out(w.start) - out(prev.end) > 0.6 || crosses)) flush();
+    if (prev && (cur.length >= 3 || visibleLength(text) > 22 || /[.,?!;:।]$/.test(prev.text) || out(w.start) - out(prev.end) > 0.6 || crosses)) flush();
     cur.push(w);
   }
   flush();
@@ -295,6 +299,66 @@ export function splitVoice(pauses: Pause[], duration: number, count: number): { 
   return pieces;
 }
 
+/** Question voice matched by its words: a reading ends at a sentence end or a pause this long (seconds). */
+export const VOICE_MATCH = { gap: 0.3, maxUnits: 3, minScore: 0.5, lead: 0.05, tail: 0.15 };
+
+/**
+ * Each question's piece of the question voice, found by what is said in it (the voice file's transcript): the file is
+ * broken into readings at sentence ends and pauses, and each question takes the run of up to three readings that
+ * shares most of its words (F-score over the words that carry meaning). The questions may be read in any order;
+ * anything else said ("Myth number one", an intro) matches nothing and is left out. Null for a question not heard.
+ */
+export function matchVoice(words: Word[], questions: string[], duration: number): ({ from: number; to: number } | null)[] {
+  const V = VOICE_MATCH;
+  const units: { first: number; last: number }[] = [];
+  words.forEach((w, i) => {
+    const prev = words[i - 1];
+    if (!prev || ends(prev) || w.start - prev.end >= V.gap) units.push({ first: i, last: i });
+    else units[units.length - 1].last = i;
+  });
+  const content = (ts: string[]) => ts.filter((t) => !STOP.has(t));
+  const score = (want: string[], heard: string[]) => {
+    if (!want.length || !heard.length) return 0;
+    const used = new Set<number>();
+    let hit = 0;
+    for (const w of want) {
+      const k = heard.findIndex((h, j) => !used.has(j) && sameWord(w, h));
+      if (k >= 0) {
+        used.add(k);
+        hit++;
+      }
+    }
+    const recall = hit / want.length, precision = hit / heard.length;
+    return hit ? (2 * recall * precision) / (recall + precision) : 0;
+  };
+  const wants = questions.map((q) => content(tokens(q)));
+  const candidates: { q: number; u0: number; u1: number; s: number }[] = [];
+  for (let u0 = 0; u0 < units.length; u0++)
+    for (let u1 = u0; u1 < Math.min(units.length, u0 + V.maxUnits); u1++) {
+      const heard = content(words.slice(units[u0].first, units[u1].last + 1).flatMap((w) => tokens(w.text)));
+      wants.forEach((want, q) => {
+        const s = score(want, heard);
+        if (s >= V.minScore) candidates.push({ q, u0, u1, s });
+      });
+    }
+  // Best matches first; ties go to the shorter reading. Each question once, each reading once.
+  candidates.sort((a, b) => b.s - a.s || a.u1 - a.u0 - (b.u1 - b.u0));
+  const out: ({ from: number; to: number } | null)[] = questions.map(() => null);
+  const taken = new Set<number>();
+  for (const c of candidates) {
+    if (out[c.q]) continue;
+    const span = Array.from({ length: c.u1 - c.u0 + 1 }, (_, k) => c.u0 + k);
+    if (span.some((u) => taken.has(u))) continue;
+    span.forEach((u) => taken.add(u));
+    const i0 = units[c.u0].first, i1 = units[c.u1].last;
+    // A little air either side, never into the word before or after (some voices leave almost no gap).
+    const from = Math.max(0, words[i0].start - V.lead, words[i0 - 1]?.end ?? 0);
+    const to = Math.min(duration, words[i1].end + V.tail, words[i1 + 1]?.start ?? Infinity);
+    out[c.q] = { from: round(from), to: round(to) };
+  }
+  return out;
+}
+
 /** The film's time for a time in the doctor's edited speech: every card at or before it comes first. */
 export function toFinal(cards: MythCard[], t: number, side: "start" | "end" = "start"): number {
   let shift = 0;
@@ -313,3 +377,87 @@ export function cardTimes(cards: MythCard[]): { card: MythCard; start: number; e
 }
 
 const round = (n: number) => Math.round(n * 1000) / 1000;
+
+/** An answer shorter than this after a row of the planning sheet means the row is not a myth (the opening line). */
+const MIN_PLANNED_ANSWER = 2;
+/** "To the end of the recording" for the last answer (capped at the recording's length). */
+const TO_THE_END = 24 * 3600;
+
+type SheetRow = { from: number; to: number | null; text: string; slides?: { from: number | null }[]; clip?: string; clipStart?: number | null };
+type Sheet = { blocks: SheetRow[] } | null;
+
+/** Rows this long on average (seconds) are whole answers: a doctor reads a myth in 3–6 s. */
+const ANSWER_ROW = 10;
+
+/**
+ * Whether the sheet's times are the answers themselves ("C7470: 0:01-0:27 | Which Vaccines Should Adults Take? | Slide 1
+ * (0:16-0:18)", 2026-12-15: only the questions are given, read by the question voice), not the doctor reading the myth.
+ */
+function rowsAreAnswers(rows: SheetRow[]): boolean {
+  const timed = rows.filter((b) => b.to !== null);
+  if (!timed.length) return false;
+  if (timed.some((b) => b.slides?.some((s) => s.from !== null && s.from > b.from && s.from < b.to!))) return true;
+  return timed.reduce((s, b) => s + b.to! - b.from, 0) / timed.length >= ANSWER_ROW;
+}
+
+/**
+ * A planned answer fitted to what is said (the sheet's times are whole seconds): a word or sentence the times cut is
+ * kept whole, up to 1 s; the question itself, read aloud first, is left out (the card has just asked it).
+ */
+function fitAnswer(answer: { from: number; to: number }, text: string, words: Word[], limits: { from: number; to: number }) {
+  let { from, to } = answer;
+  const inside = words.filter((w) => w.end > from && w.start < to);
+  if (!inside.length) return answer;
+  from = Math.max(limits.from, Math.min(from, Math.max(inside[0].start - 0.15, from - 1)));
+  const asked = questionReadings(inside, text).find((r) => r.first <= 2 && /\?$/.test(inside[r.last].text));
+  const after = asked && inside[asked.last + 1];
+  if (after) from = Math.max(inside[asked.last].end, after.start - 0.15);
+  let last = words.indexOf(inside.at(-1)!);
+  for (let k = last; k < words.length && words[k].end <= to + 1 && (k === last || words[k].start - words[k - 1].end < 0.3); k++)
+    if (ends(words[k])) {
+      last = k;
+      break;
+    }
+  if (words[last].end + 0.15 > to) to = Math.min(limits.to, words[last + 1]?.start ?? Infinity, words[last].end + 0.15);
+  return { from: round(from), to: round(Math.max(to, from)) };
+}
+
+/**
+ * The myths a Myth vs Fact planning sheet lists. Either each row's time is the answer itself (rowsAreAnswers), fitted to
+ * the transcript when there is one; or the doctor reads the row's text at its time and the answer is the rest, up to
+ * the next row (the last, to the end of the recording). In the second kind a row followed by under 2 s before the next
+ * is the doctor's opening line ("What are the common questions about mammography?"), not a myth. A row in a camera file
+ * that is not there has no answer.
+ */
+export function mythsFromPlan(plan: Sheet, words: Word[] | null = null): MythQuestion[] {
+  const rows = (plan?.blocks ?? []).filter((b) => b.text.trim());
+  // Several camera files, not joined yet: in the sheet's order (their times start again in each file).
+  if (!rows.some((b) => b.clip)) rows.sort((a, b) => a.from - b.from);
+  const name = (b: SheetRow) => b.text.trim().slice(0, 300);
+  if (rowsAreAnswers(rows))
+    return rows.map((b, i) => {
+      if (b.clipStart === null) return { text: name(b) };
+      const answer = { from: b.from, to: b.to ?? rows[i + 1]?.from ?? TO_THE_END };
+      const placed = !b.clip || b.clipStart !== undefined;
+      const before = rows[i - 1], next = rows[i + 1];
+      const limits = { from: Math.max(b.clipStart ?? 0, before?.to ?? 0), to: next && next.clipStart !== null ? Math.max(answer.to, next.clip !== b.clip ? (next.clipStart ?? next.from) : next.from) : Infinity };
+      return { text: name(b), answer: placed && words?.length ? fitAnswer(answer, b.text, words, limits) : answer };
+    });
+  return rows.flatMap((b, i) => {
+    if (b.clipStart === null) return [{ text: name(b) }];
+    const from = b.to ?? b.from;
+    const to = rows[i + 1]?.from ?? TO_THE_END;
+    if (to - from < MIN_PLANNED_ANSWER) return [];
+    return [{ text: name(b), answer: { from, to } }];
+  });
+}
+
+/** Questions as typed, each given its planned answer when it is a row of the sheet (same words); else none. */
+export function withPlannedAnswers(texts: string[], plan: Sheet, words: Word[] | null = null): MythQuestion[] {
+  const planned = mythsFromPlan(plan, words);
+  const key = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  return texts.map((text) => {
+    const row = planned.find((p) => key(p.text) === key(text));
+    return row?.answer ? { text, answer: row.answer } : { text };
+  });
+}

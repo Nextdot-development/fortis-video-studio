@@ -1,24 +1,29 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Music } from "lucide-react";
+import { Trash2, Type } from "lucide-react";
+import { BrandSlot, brandFileUrl, deleteBrandFile } from "@/components/brand/brand-slot";
 import { BrandUploadButton } from "@/components/brand/brand-upload-button";
+import { DoctorsCard } from "@/components/brand/doctors-card";
+import { HospitalsCard } from "@/components/brand/hospitals-card";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { BrandInfo } from "@/lib/brand/info";
 
-const file = (rel: string) => `/api/brand/file?path=${encodeURIComponent(rel)}`;
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 
+/** Brand page: everything films are made from, each added, replaced or deleted here. */
 export function BrandOverview() {
   const [info, setInfo] = useState<BrandInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
+  const [removing, setRemoving] = useState<{ query: string; what: string } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -45,54 +50,57 @@ export function BrandOverview() {
       </Alert>
     );
   if (!info) return <BrandSkeleton />;
-  const bust = `&v=${version}`;
+  const slot = (id: string) => info.slots.find((s) => s.id === id);
+  const templates = ["titleVideo", "titleWindow", "plateHexagon", "partBackground", "mythBackground", "mythTitle", "mythMarksTop", "mythMarksBottom"];
 
   return (
     <>
+      <HospitalsCard hospitals={info.hospitals} slots={info.slots} use={info.hospitalUse} version={version} onChanged={() => void load()} />
+
+      <DoctorsCard />
+
       <Card>
         <CardHeader>
-          <CardTitle>Hospitals</CardTitle>
-          <CardDescription>Replacements apply to the next render.</CardDescription>
+          <CardTitle>Music and sound</CardTitle>
+          <CardDescription>The background music, and the tracks BG cut, Myth vs Fact and Guard of Honour have of their own. Plus the transition whoosh.</CardDescription>
         </CardHeader>
-        <CardContent className="grid gap-4 @c3:grid-cols-2">
-          {info.hospitals.map((h) => (
-            <div key={h.id} className="space-y-4 rounded-sm border p-4">
-              <p className="font-medium">{h.name}</p>
-              <div className="flex flex-wrap items-center gap-3">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                {h.logo && <img src={file(h.logo) + bust} alt={`${h.name} logo`} className="h-12 max-w-48 rounded-xs border bg-card object-contain p-1" />}
-                <BrandUploadButton label="Replace logo" accept="image/*" kind="logo" hospital={h.id} replaces={`It replaces the ${h.name} logo in every film rendered from now on.`} onDone={load} />
-              </div>
-              <div className="flex flex-wrap gap-4">
-                {[
-                  { src: h.endShort, kind: "endShort" as const, label: "Short end screen" },
-                  { src: h.endLong, kind: "endLong" as const, label: "Long end screen" },
-                ].map((e) =>
-                  e.src ? (
-                    <div key={e.kind} className="space-y-2">
-                      <video src={file(e.src) + bust} className="h-40 rounded-xs border bg-black" muted controls preload="metadata" aria-label={`${h.name} ${e.label}`} />
-                      <BrandUploadButton
-                        label={`Replace ${e.label.toLowerCase()}`}
-                        accept="video/*"
-                        kind={e.kind}
-                        hospital={h.id}
-                        replaces={`It replaces the ${e.label.toLowerCase()} of ${h.name} in every film rendered from now on.`}
-                        onDone={load}
-                      />
-                    </div>
-                  ) : null,
-                )}
-              </div>
-            </div>
-          ))}
+        <CardContent className="flex flex-col gap-5">
+          <div className="grid gap-5 @c3:grid-cols-2">
+            {["backgroundMusic", "bgcutMusic", "mythMusic", "guardMusic", "transitionSound"].map((id) => {
+              const s = slot(id);
+              return s ? <BrandSlot key={id} slot={s} version={version} onChanged={() => void load()} /> : null;
+            })}
+          </div>
+          {info.music.some((m) => !info.musicChoices.some((c) => c.file === m.file)) && (
+            <p className="text-sm font-medium">
+              Other tracks <span className="font-normal text-muted-foreground">: not used in films</span>
+            </p>
+          )}
+          {info.music.filter((m) => !info.musicChoices.some((c) => c.file === m.file)).length ? (
+            <ul className="rounded-sm border">
+              {info.music.filter((m) => !info.musicChoices.some((c) => c.file === m.file)).map((m) => (
+                <li key={m.file} className="flex flex-wrap items-center gap-3 border-b px-4 py-2.5 text-sm last:border-b-0">
+                  <span className="min-w-0 flex-1 truncate font-medium" title={m.name}>
+                    {m.name}
+                  </span>
+                  <span className="text-13 text-muted-foreground tabular-nums">{mmss(m.duration)}</span>
+                  <audio src={brandFileUrl(m.file, version)} controls preload="none" className="h-8 w-64 max-w-full" aria-label={`Play ${m.name}`} />
+                  <Button size="icon-sm" variant="ghost" aria-label={`Delete ${m.name}`} onClick={() => setRemoving({ query: `music=${encodeURIComponent(m.file)}`, what: m.name })}>
+                    <Trash2 />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </CardContent>
       </Card>
 
       <Card>
         <CardHeader>
           <CardTitle>Fonts</CardTitle>
+          <CardDescription>Each part of a film uses its brand font when it is here, else the stand-in shown. Adding a font with the same name replaces it.</CardDescription>
           <CardAction>
-            <BrandUploadButton label="Add a font" accept=".ttf,.otf" kind="font" onDone={load} />
+            <BrandUploadButton label="Add a font" accept=".ttf,.otf" target={{ kind: "font" }} onDone={() => void load()} />
           </CardAction>
         </CardHeader>
         <div className="mt-5 border-t">
@@ -109,64 +117,71 @@ export function BrandOverview() {
                 <TableRow key={f.role}>
                   <TableCell className="font-medium">{f.label}</TableCell>
                   <TableCell className="text-muted-foreground">{f.wanted}</TableCell>
-                  <TableCell>
-                    {f.standIn ? <Badge tone="warn">Stand-in: {f.used ?? "missing"}</Badge> : <Badge tone="ok">{f.used}</Badge>}
-                  </TableCell>
+                  <TableCell>{f.standIn ? <Badge tone="warn">Stand-in: {f.used ?? "missing"}</Badge> : <Badge tone="ok">{f.used}</Badge>}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
         </div>
+        <CardContent className="mt-4">
+          <p className="mb-2 text-sm font-medium">Fonts added here</p>
+          {info.fontFiles.length ? (
+            <ul className="rounded-sm border">
+              {info.fontFiles.map((f) => (
+                <li key={f.file} className="flex items-center gap-3 border-b px-4 py-2 text-sm last:border-b-0">
+                  <span className="min-w-0 flex-1 truncate">{f.name}</span>
+                  <span className="text-13 text-muted-foreground">{f.file.split(".").pop()?.toUpperCase()}</span>
+                  <Button size="icon-sm" variant="ghost" aria-label={`Delete ${f.name}`} onClick={() => setRemoving({ query: `font=${encodeURIComponent(f.file)}`, what: f.name })}>
+                    <Trash2 />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <EmptyState icon={Type} title="No fonts added" description="The studio's own fonts are in use. Add a brand font (.ttf or .otf) to use it instead." />
+          )}
+        </CardContent>
       </Card>
-
-      <div className="grid gap-6 @c3:grid-cols-2">
-        <Card>
-          <CardHeader>
-            <CardTitle>Name plate and title card</CardTitle>
-          </CardHeader>
-          <CardContent className="flex flex-wrap items-start gap-4">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            {info.plateHexagon && <img src={file(info.plateHexagon.file)} alt="Name plate hexagon" className="h-28 rounded-xs border bg-muted p-2" />}
-            {info.titleTemplate && <video src={file(info.titleTemplate.video)} className="h-28 rounded-xs border" muted autoPlay loop playsInline aria-label="Title card template" />}
-          </CardContent>
-        </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>Colours</CardTitle>
-          </CardHeader>
-          <CardContent className="grid gap-2 @c2:grid-cols-2">
-            {info.colours.map((c) => (
-              <div key={c.name} className="flex items-center gap-2 text-sm">
-                <span className="size-6 shrink-0 rounded-xs border" style={{ background: c.value }} />
-                <span className="min-w-0 truncate">{c.name}</span>
-                <span className="ml-auto font-mono text-xs text-muted-foreground">{c.value}</span>
-              </div>
-            ))}
-          </CardContent>
-        </Card>
-      </div>
 
       <Card>
         <CardHeader>
-          <CardTitle>Music</CardTitle>
-          <CardAction>
-            <Badge>{info.music.length} tracks</Badge>
-          </CardAction>
+          <CardTitle>Templates and artwork</CardTitle>
+          <CardDescription>The title card, name plate, &ldquo;Part 2&rdquo; card and Myth vs Fact artwork. Films need each of them, so they can be replaced but not deleted.</CardDescription>
         </CardHeader>
-        {info.music.length ? (
-          <ul className="mt-5 border-t">
-            {info.music.map((m) => (
-              <li key={m.file} className="flex flex-wrap items-center gap-3 border-b px-6 py-3 text-sm last:border-b-0">
-                <span className="min-w-0 flex-1 truncate font-medium">{m.name}</span>
-                <span className="text-13 text-muted-foreground tabular-nums">{mmss(m.duration)}</span>
-                <audio src={file(m.file)} controls preload="none" className="h-8 w-64 max-w-full" aria-label={`Play ${m.name}`} />
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <EmptyState icon={Music} title="No music yet" description="Put tracks in the Fortis Background Music folder and run the brand import again." />
-        )}
+        <CardContent className="grid gap-5 @c2:grid-cols-2 @c3:grid-cols-3">
+          {templates.map((id) => {
+            const s = slot(id);
+            return s ? <BrandSlot key={id} slot={s} version={version} onChanged={() => void load()} compact /> : null;
+          })}
+        </CardContent>
       </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Colours</CardTitle>
+          <CardDescription>Measured from the sample films; set in the templates.</CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-2 @c2:grid-cols-2">
+          {info.colours.map((c) => (
+            <div key={c.name} className="flex items-center gap-2 text-sm">
+              <span className="size-6 shrink-0 rounded-xs border" style={{ background: c.value }} />
+              <span className="min-w-0 truncate">{c.name}</span>
+              <span className="ml-auto font-mono text-xs text-muted-foreground">{c.value}</span>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+
+      <ConfirmDialog
+        open={!!removing}
+        title={`Delete ${removing?.what ?? "this file"}?`}
+        description={removing?.query.startsWith("music") ? "It is deleted from the brand files. Films that chose it get the default track." : "It is deleted from the brand files. Text that used it falls back to the stand-in font."}
+        confirmLabel="Delete"
+        onClose={() => setRemoving(null)}
+        onConfirm={async () => {
+          if (removing && (await deleteBrandFile(removing.query, removing.what))) void load();
+        }}
+      />
     </>
   );
 }
