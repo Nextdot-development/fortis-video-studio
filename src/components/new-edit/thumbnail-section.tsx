@@ -25,7 +25,7 @@ export function ThumbnailSection({ number, onChange, poster = false }: Props) {
     <FormSection
       label={`${number}. ${poster ? "Thumbnail and opening poster" : "Thumbnail"}`}
       optional
-      description={poster ? "The designed poster (9:16): shown for the first 4.9 s, then the doctor. Without one the film starts on the doctor." : undefined}
+      description={undefined}
     >
       {item ? (
         <UploadList items={uploads.items} onRemove={uploads.remove} />

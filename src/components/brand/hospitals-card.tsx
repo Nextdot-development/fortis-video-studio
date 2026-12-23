@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { BrandSlot } from "@/components/brand/brand-slot";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -39,7 +39,6 @@ export function HospitalsCard({ hospitals, slots, use, version, onChanged }: { h
     <Card>
       <CardHeader>
         <CardTitle>Hospitals</CardTitle>
-        <CardDescription>Each hospital&apos;s logo and end screens. Changes apply to the next render.</CardDescription>
         <CardAction>
           <Button variant="outline" size="sm" onClick={() => (setAdding(true), setEditing(null))} disabled={adding}>
             <Plus /> Add hospital
@@ -151,10 +150,10 @@ function HospitalForm({ initial, submitLabel, onSubmit, onCancel }: { initial: D
       <Field label="Full name" htmlFor="h-name" className="@c2:col-span-2">
         <Input id="h-name" value={d.name} onChange={(e) => setD({ ...d, name: e.target.value })} placeholder="Fortis Hospital, Kalyan" autoFocus />
       </Field>
-      <Field label="Short name" htmlFor="h-short" hint="In lists, e.g. Kalyan.">
+      <Field label="Short name" htmlFor="h-short">
         <Input id="h-short" value={d.short} onChange={(e) => setD({ ...d, short: e.target.value })} placeholder="Kalyan" />
       </Field>
-      <Field label="Found by" htmlFor="h-aliases" hint="Words that name it in a planning document, separated by commas." optional>
+      <Field label="Found by" htmlFor="h-aliases" optional>
         <Input id="h-aliases" value={d.aliases} onChange={(e) => setD({ ...d, aliases: e.target.value })} placeholder="kalyan" />
       </Field>
       <label className="flex items-center gap-2 text-sm @c2:col-span-2">

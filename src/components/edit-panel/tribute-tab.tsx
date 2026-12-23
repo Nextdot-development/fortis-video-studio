@@ -66,7 +66,6 @@ export function TributeTab({ edit, save }: Props) {
       <Card>
         <CardHeader>
           <CardTitle>Lines of tribute</CardTitle>
-          <CardDescription>Shown one at a time in a black box, fading in and out. They are spread over the first part of the film; give a line its own time in the film to change that.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-3">
           <ol className="flex flex-col gap-3">
@@ -147,7 +146,7 @@ export function TributeTab({ edit, save }: Props) {
         <CardHeader>
           <CardTitle>Clips</CardTitle>
           <CardDescription>
-            {total ? `${clock(total, false)} before the end screen. ` : ""}Times are in each clip. A clip over 15 s shows its middle 12 s unless you choose. To add clips or change their order, use “Change parts” in the Film tab.
+            {total ? `${clock(total, false)} before the end screen.` : ""}
           </CardDescription>
         </CardHeader>
         <CardContent>

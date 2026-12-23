@@ -36,11 +36,15 @@ export type Block = {
   intro: boolean;
   /** Text size set by the editor for this panel, as a share of the house size (1 = 100 %). */
   size?: number;
+  /** Shorts: the word (from 0) the second line starts from, chosen in the On-screen text tab; absent = automatic. */
+  breakAt?: number;
   /**
    * The row's end is not after its start ("0:29–0:29"): its start and end are taken from when its words are said, else
    * it runs to the next row (render/timeline.ts fillEnds). A row with only a start keeps its own rule (to: null).
    */
   noEnd?: boolean;
+  /** Ask the Expert: the question, read by the uploaded voice over the doctor listening ("Voiceover to be used"). */
+  voiceover?: boolean;
   /** The camera file the times are in, when the sheet names it ("C7470: 0:01-0:27"); see clips.ts. */
   clip?: string;
   /** Where that file starts in the joined recording (already added to the times); null: the file is not there. */

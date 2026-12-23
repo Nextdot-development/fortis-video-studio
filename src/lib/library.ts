@@ -2,7 +2,8 @@ import { readdir, rename as move, rm, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { db } from "@/lib/db";
 import type { EditStatus, RecordingPart } from "@/lib/edits";
-import { deleteEdit, updateEdit } from "@/lib/edits";
+import { deleteEdit, forgetRecording, updateEdit } from "@/lib/edits";
+import { dropCachesOf } from "@/lib/media/cache-owner";
 import { STORAGE_DIR } from "@/lib/storage";
 
 /**
@@ -17,7 +18,7 @@ export const CATEGORIES: { id: Category; label: string; description: string }[] 
   { id: "broll", label: "B-roll", description: "Clips and photos added to edits. Deleting one takes it out of its edit." },
   { id: "films", label: "Finished films", description: "Rendered films. Deleting one deletes its edit too, as deleting it on the Edits list does." },
   { id: "thumbnails", label: "Thumbnails", description: "Cover pictures of edits. Deleting one takes it off its edit." },
-  { id: "myth", label: "Myth vs Fact voices and photos", description: "Question voices and doctors' photos. Deleting one takes it off its edit." },
+  { id: "myth", label: "Question voices and photos", description: "Question voices and doctors' photos. Deleting one takes it off its edit." },
   { id: "unused", label: "Not used by any edit", description: "Uploads that never became part of an edit, and files left behind. Nothing else changes when they are deleted." },
   { id: "working", label: "Working copies", description: "Cleaned voices, saved film pieces and other files the studio makes again when it needs them (the next render takes longer)." },
 ];
@@ -45,7 +46,7 @@ export type StoredFile = {
 /** Areas of storage this page looks at (never brand/, pgdata/ or anything else). */
 const AREAS = ["recordings", "recording-parts", "broll", "films", "thumbnails", "myth", "uploads", "partial", "voice", "tmp"] as const;
 
-type EditRow = { id: string; title: string; status: EditStatus; recording_id: string | null; film_path: string | null; thumbnail_path: string | null; settings: { myth?: { voice?: string | null; photo?: string | null } } | null };
+type EditRow = { id: string; title: string; status: EditStatus; recording_id: string | null; film_path: string | null; thumbnail_path: string | null; settings: { myth?: { voice?: string | null; photo?: string | null }; question?: { voice?: string | null } } | null };
 type RecRow = { id: string; path: string | null; original_name: string | null; parts: RecordingPart[] | null; size_bytes: number | null };
 type BrollRow = { edit_id: string; slide: number; path: string | null; original_name: string | null };
 
@@ -113,6 +114,8 @@ export async function listStoredFiles(): Promise<{ categories: (typeof CATEGORIE
     const m = e.settings?.myth;
     if (m?.voice) await add(m.voice, { category: "myth", name: `${e.title}: question voice`, usedBy: [{ id: e.id, title: e.title, what: "question voice" }], blocked: busyNote([e]), rename: "edit" }, [`${m.voice}.words.json`]);
     if (m?.photo) await add(m.photo, { category: "myth", name: `${e.title}: doctor's photo`, usedBy: [{ id: e.id, title: e.title, what: "doctor's photo" }], blocked: busyNote([e]), rename: "edit" });
+    const asked = e.settings?.question?.voice;
+    if (asked) await add(asked, { category: "myth", name: `${e.title}: question voice`, usedBy: [{ id: e.id, title: e.title, what: "question voice" }], blocked: busyNote([e]), rename: "edit" });
   }
 
   // Everything else in the areas: working copies (voice/, tmp/), or files nothing uses.
@@ -237,6 +240,8 @@ async function deleteOne(file: StoredFile, refs: Awaited<ReturnType<typeof refer
     case "recordings": {
       const rec = recs.find((r) => r.path && key(r.path) === id)!;
       gone.add(rec.id);
+      // What was worked out from it (cut-outs, face masks, cleaned voice) goes with it.
+      await forgetRecording(rec);
       for (const p of new Set([rec.path!, ...(rec.parts ?? []).map((x) => x.path)])) {
         // A part another recording is still made of stays.
         const others = recs.some((o) => !gone.has(o.id) && (o.path === p || (o.parts ?? []).some((x) => x.path === p)));
@@ -248,6 +253,7 @@ async function deleteOne(file: StoredFile, refs: Awaited<ReturnType<typeof refer
     case "broll": {
       const b = brolls.find((x) => key(x.path!) === id)!;
       await d.query("delete from brolls where edit_id = $1 and slide = $2", [b.edit_id, b.slide]);
+      await dropCachesOf(abs);
       await unlink(abs).catch(() => {});
       return b.edit_id;
     }
@@ -268,6 +274,14 @@ async function deleteOne(file: StoredFile, refs: Awaited<ReturnType<typeof refer
     case "myth": {
       // Read again: the edit's other Myth vs Fact file may have gone earlier in this group.
       const [e] = await d.query<EditRow>("select id, title, status, recording_id, film_path, thumbnail_path, settings from edits where id = $1", [file.usedBy[0].id]);
+      // Ask the Expert's question voice: taken off its edit.
+      if (e.settings?.question?.voice && key(e.settings.question.voice) === id) {
+        const settings = { ...e.settings };
+        delete settings.question;
+        await updateEdit(e.id, { settings });
+        await unlink(abs).catch(() => {});
+        return e.id;
+      }
       const myth = e.settings!.myth!;
       const which = myth.voice && key(myth.voice) === id ? "voice" : "photo";
       await updateEdit(e.id, { settings: { ...e.settings, myth: { ...myth, [which]: null } } });

@@ -94,7 +94,7 @@ export function BrollSection({ slides, links, onChange, number = 4, titles = fal
     <FormSection
       label={`${number}. ${titles ? "Title card pictures" : "B-roll clips"}`}
       optional
-      description={titles ? "The picture in the frame beside each title (Centre OST). Without one, the title shows alone." : undefined}
+      description={undefined}
       action={
         !titles && (
           <div className="flex gap-1">

@@ -63,7 +63,7 @@ export function EditOverview({ id }: { id: string }) {
           <EditStrip edit={edit} />
         </CardContent>
       </Card>
-      <EditTabs edit={edit} save={save} send={send} reload={reload} hash />
+      <EditTabs edit={edit} save={save} send={send} reload={reload} hash preview />
     </Page>
   );
 }

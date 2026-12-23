@@ -72,6 +72,14 @@ export function voiceTone(s: { enhance?: number; tone?: number; pitch?: number }
  * The recording's sound with the background noise taken out by DeepFilterNet: mono, 48 kHz, in step with the
  * picture. Made once per recording and kept in storage/voice. Null when DeepFilterNet is not installed.
  */
+/** Where the recording's cleaned voice is kept (it may not have been made). For deleting it with the recording. */
+export async function cleanVoiceFile(raw: string): Promise<string | null> {
+  const s = await stat(raw).catch(() => null);
+  if (!s) return null;
+  const key = createHash("sha1").update(`${path.resolve(raw)}|${s.size}|${s.mtimeMs}|${NOISE_REDUCTION_DB}`).digest("hex").slice(0, 20);
+  return path.join(await dir("voice"), `${key}.wav`);
+}
+
 export async function cleanVoice(raw: string): Promise<string | null> {
   if (!deepFilterAvailable()) return null;
   const s = await stat(raw);

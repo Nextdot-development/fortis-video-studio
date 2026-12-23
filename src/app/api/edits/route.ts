@@ -39,6 +39,7 @@ export async function POST(req: Request) {
       kind === "myth-fact"
         ? { questions, voice: isRef(body.myth?.voice) ? body.myth.voice : null, photo: isRef(body.myth?.photo) ? body.myth.photo : null, subtitles: body.myth?.subtitles !== false, introClip: body.myth?.introClip !== false }
         : null,
+    question: kind === "ask-expert" && isRef(body.question?.voice) ? { voice: body.question.voice } : null,
     guard: isGuard(kind) && Array.isArray(body.guard?.lines) ? { lines: body.guard.lines.filter((l): l is string => typeof l === "string") } : null,
   });
   return Response.json({ id: edit.id }, { status: 201 });

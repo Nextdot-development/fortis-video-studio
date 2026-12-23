@@ -196,3 +196,16 @@ describe("settleWords with an early start", () => {
     expect(settleWords(W("What@2.7-4.0", "is@4.08-4.13"), [{ start: 2.51, end: 3.84 }])[0]).toEqual({ text: "What", start: 3.84, end: 4 });
   });
 });
+
+// "Stroke Can Change Your Life In Minutes" (2026-12-22): "vision problem, er, then er, any er, facial droop" was cut into
+// 0.3 s scraps and the voice sounded broken.
+it("leaves a word with the fillers round it rather than on its own", async () => {
+  const { findTidyCuts, applyTidy, ISLAND } = await import("@/lib/render/tidy");
+  const w = (text: string, start: number, end: number) => ({ text, start, end });
+  const words = [w("vision", 35.45, 35.67), w("problem,", 35.75, 36.05), w("er,", 36.84, 36.96), w("then", 36.96, 37.17), w("er,", 37.32, 37.43), w("any", 37.54, 37.75), w("er,", 38.0, 38.05), w("facial", 38.08, 38.37), w("droop.", 38.58, 39.0)];
+  const kept = applyTidy([{ from: 35, to: 40 }], findTidyCuts(words, [{ start: 36.13, end: 36.63 }], [{ from: 35, to: 40 }]));
+  expect(Math.min(...kept.map((s) => s.to - s.from))).toBeGreaterThanOrEqual(ISLAND);
+  // A filler with plenty of speech either side still goes.
+  const apart = [w("the", 1, 1.2), w("heart", 1.3, 1.7), w("is", 1.8, 1.9), w("um,", 2.4, 2.7), w("a", 3.2, 3.3), w("muscle", 3.4, 3.8), w("that", 3.9, 4.1), w("pumps.", 4.2, 4.6)];
+  expect(findTidyCuts(apart, [], [{ from: 0, to: 5 }]).some((c) => c.kind === "filler")).toBe(true);
+});

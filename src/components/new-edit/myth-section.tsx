@@ -24,7 +24,7 @@ export const mythLines = (text: string) =>
 type Props = { number: number; value: MythInput; onChange: (patch: Partial<MythInput>) => void };
 
 /** One optional file (the questions read aloud, or the doctor's photo). */
-function OneFile({ accept, label, hint, onChange }: { accept: string; label: string; hint: string; onChange: (ref: FileRef | null, busy: boolean) => void }) {
+export function OneFile({ accept, label, hint, onChange }: { accept: string; label: string; hint: string; onChange: (ref: FileRef | null, busy: boolean) => void }) {
   const uploads = useFileUploads("file");
   const item = uploads.items[0];
   // Reported only when the upload changes (the callback itself may be new on every render).
@@ -48,7 +48,6 @@ export function MythSection({ number, value, onChange }: Props) {
   return (
     <FormSection
       label={`${number}. Myths`}
-      description="One per line, as it should read on its card. The doctor's answer to each is found in the recording; you can adjust it after."
     >
       <Field label={count ? `Myths (${count})` : "Myths"} htmlFor="myths">
         <Textarea
@@ -62,7 +61,6 @@ export function MythSection({ number, value, onChange }: Props) {
       <div className="flex items-center justify-between gap-4 rounded-sm border px-3.5 py-3">
         <div>
           <Label htmlFor="new-myth-subtitles">Show the transcript on the video</Label>
-          <p className="text-13 text-muted-foreground">What the doctor says, as subtitles. You can change this later in the Questions tab.</p>
         </div>
         <Switch id="new-myth-subtitles" checked={value.subtitles} onCheckedChange={(subtitles) => onChange({ subtitles })} />
       </div>
@@ -70,14 +68,13 @@ export function MythSection({ number, value, onChange }: Props) {
         <OneFile
           accept="audio/*,.mp3,.wav,.m4a,.mpeg"
           label="Choose the recording of the myths read aloud"
-          hint="One file with every myth in it (e.g. from ElevenLabs): each is found by its words and played on its card"
+          hint="One file with every myth (e.g. from ElevenLabs)"
           onChange={(voice, voiceBusy) => onChange({ voice, voiceBusy })}
         />
       </Field>
       <div className="flex items-center justify-between gap-4 rounded-sm border px-3.5 py-3">
         <div>
           <Label htmlFor="new-myth-clip">Doctor talking in the intro circle</Label>
-          <p className="text-13 text-muted-foreground">A short silent clip from the recording. Turn it off to use a photo.</p>
         </div>
         <Switch
           id="new-myth-clip"
@@ -90,7 +87,7 @@ export function MythSection({ number, value, onChange }: Props) {
           <OneFile
             accept="image/jpeg,image/png,image/webp"
             label="Choose the doctor's photo for the intro card"
-            hint="JPG, PNG or WebP, face in the upper middle · without one, a frame of the recording is used"
+            hint="JPG, PNG or WebP"
             onChange={(photo, photoBusy) => onChange({ photo, photoBusy })}
           />
         </Field>

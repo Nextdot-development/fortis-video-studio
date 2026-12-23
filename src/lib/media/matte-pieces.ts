@@ -4,6 +4,7 @@ import { mkdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { ffmpeg } from "@/lib/media/ffmpeg";
 import { dir } from "@/lib/storage";
+import { ownedBy } from "./cache-owner";
 import { makeMatte, type Matte } from "./matte";
 
 /**
@@ -41,6 +42,7 @@ function cutPiece(src: MatteSource, c: number): Promise<Matte> {
   const from = Math.max(0, start - WARM);
   const skip = Math.round((start - from) * rate);
   return makeMatte({
+    owner: src.raw,
     key: `piece|${src.raw}|${src.framing}|${c}|${n}|${src.rows ?? ""}`,
     input: ["-ss", from.toFixed(3), "-t", (start + n / rate - from + 0.2).toFixed(3), "-an", "-i", src.raw],
     chain: `[0:v]${src.framing},setsar=1,fps=${src.fps},format=rgb24[m]`,
@@ -87,10 +89,25 @@ function schedule(src: MatteSource, c: number, owner: string | null): Promise<Ma
   return p;
 }
 
+/** Films being made now: the background pieces wait for them (2026-12-22: they ran on through a render and slowed it). */
+let rendering = 0;
+
+/** Runs a render with the background pieces held back; a render's own pieces still go. */
+export async function whileRendering<T>(work: () => Promise<T>): Promise<T> {
+  rendering++;
+  try {
+    return await work();
+  } finally {
+    rendering--;
+    void next();
+  }
+}
+
 async function next(): Promise<void> {
   if (busy) return;
-  const job = queue.shift();
-  if (!job) return;
+  const i = queue.findIndex((j) => j.owner === null || rendering === 0);
+  if (i < 0) return;
+  const [job] = queue.splice(i, 1);
   busy = true;
   const p = job.run();
   running.set(job.key, p);
@@ -146,7 +163,10 @@ export async function matteFromPieces(src: MatteSource, parts: { at: number; fra
   const name = createHash("sha1").update(`joined|${pieceKey(src, -1)}|${JSON.stringify(parts)}|v1`).digest("hex").slice(0, 20);
   const alpha = path.join(cacheDir, `${name}.mkv`);
   const fg = path.join(cacheDir, `${name}-fg.mp4`);
-  if (existsSync(alpha) && existsSync(fg)) return { alpha, fg };
+  if (existsSync(alpha) && existsSync(fg)) {
+    await ownedBy(alpha, src.raw);
+    return { alpha, fg };
+  }
 
   // Each part as runs of frames inside one piece.
   const runs: { c: number; from: number; to: number }[] = [];
@@ -178,6 +198,7 @@ export async function matteFromPieces(src: MatteSource, parts: { at: number; fra
     }
   };
   await join((m) => m.alpha, alpha, ["-pix_fmt", "gray", "-c:v", "ffv1"]);
+  await ownedBy(alpha, src.raw);
   await join((m) => m.fg, fg, ["-pix_fmt", "yuv444p", "-c:v", "libx264", "-preset", "veryfast", "-crf", "8", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]);
   return { alpha, fg };
 }

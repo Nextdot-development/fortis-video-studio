@@ -90,10 +90,6 @@ export function QuestionsTab({ edit, save, onChanged }: Props) {
           onConfirm={() => setRows(rowsOf(planned.map((q) => ({ text: q.text, answer: within(q.answer) }))))}
         />
         <CardContent className="flex flex-col gap-5">
-          <p className="text-13 text-muted-foreground">
-            Each myth gets a question card, then the doctor&apos;s answer. Answers are found in the recording where the doctor reads the myth; when one
-            is wrong or not found, enter its start and end (raw recording times).
-          </p>
           {rows.map((r, i) => {
             if (r.text.trim()) shown++;
             const card = r.text.trim() ? cards.get(shown) : undefined;
@@ -169,7 +165,6 @@ function MythFilesCard({ edit, save, onChanged }: Props) {
         <div className="flex items-center justify-between gap-4">
           <div>
             <Label htmlFor="myth-clip">Doctor talking in the intro circle</Label>
-            <p className="text-13 text-muted-foreground">{clip ? "A short silent clip from the recording." : "Off: the photo below is used."}</p>
           </div>
           <Switch id="myth-clip" checked={clip} onCheckedChange={setClip} disabled={edit.status === "rendering"} />
         </div>
@@ -192,7 +187,9 @@ function MythFilesCard({ edit, save, onChanged }: Props) {
   );
 }
 
-function MythFileRow(props: {
+/** A file of the edit, played or shown, added, replaced or removed (posted to `url`, by default the Myth vs Fact files'). */
+export function MythFileRow(props: {
+  url?: string;
   edit: FullEdit;
   which: "voice" | "photo";
   has: boolean;
@@ -211,7 +208,7 @@ function MythFileRow(props: {
 
   async function post(file: { upload: string; name: string } | null) {
     setSaving(true);
-    const res = await fetch(`/api/edits/${edit.id}/myth`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ which, file }) }).catch(() => null);
+    const res = await fetch(props.url ?? `/api/edits/${edit.id}/myth`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ which, file }) }).catch(() => null);
     const body = res ? await res.json().catch(() => ({})) : {};
     setSaving(false);
     if (res?.ok) {

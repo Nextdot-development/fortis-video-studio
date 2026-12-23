@@ -363,7 +363,36 @@ export function findTidyCuts(heard: Word[], pauses: Pause[], segments: Segment[]
       }
     } else out.push({ ...c });
   }
-  return out;
+  return withoutIslands(out, segments, words);
+}
+
+/** A word left between two cuts is this short at least (seconds): shorter, it is heard as the speech breaking up. */
+export const ISLAND = 0.55;
+/** Cuts this short around such a word are put back; longer ones stay. */
+const ISLAND_CUT = 0.65;
+
+/**
+ * Cuts that would leave a scrap of speech on its own (2026-12-22, "Stroke Can Change Your Life In Minutes": "er, then er,
+ * any er, facial" became 0.3 s pieces and the voice sounded broken): the short filler and pause cuts either side of it are
+ * put back, so the words run on as said. Someone else's voice is always cut.
+ */
+function withoutIslands(cuts: TidyCut[], segments: Segment[], words: { start: number; end: number }[]): TidyCut[] {
+  let list = cuts;
+  for (let pass = 0; pass < 4; pass++) {
+    const drop = new Set<TidyCut>();
+    for (let i = 0; i + 1 < list.length; i++) {
+      const a = list[i], b = list[i + 1];
+      const island = b.from - a.to;
+      if (island <= 0 || island >= ISLAND || !segments.some((s) => s.from <= a.to && s.to >= b.from)) continue;
+      // Only a word left alone; a moment of silence between two cuts is no scrap of speech.
+      if (!words.some((w) => (w.start + w.end) / 2 > a.to && (w.start + w.end) / 2 < b.from)) continue;
+      const soft = (c: TidyCut) => c.kind !== "other-voice" && c.kind !== "repeat" && c.to - c.from <= ISLAND_CUT;
+      if (soft(a) && soft(b)) drop.add(a).add(b);
+    }
+    if (!drop.size) break;
+    list = list.filter((c) => !drop.has(c));
+  }
+  return list;
 }
 
 /**

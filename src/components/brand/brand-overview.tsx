@@ -9,7 +9,7 @@ import { HospitalsCard } from "@/components/brand/hospitals-card";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -62,7 +62,6 @@ export function BrandOverview() {
       <Card>
         <CardHeader>
           <CardTitle>Music and sound</CardTitle>
-          <CardDescription>The background music, and the tracks BG cut, Myth vs Fact and Guard of Honour have of their own. Plus the transition whoosh.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-5">
           <div className="grid gap-5 @c3:grid-cols-2">
@@ -98,7 +97,6 @@ export function BrandOverview() {
       <Card>
         <CardHeader>
           <CardTitle>Fonts</CardTitle>
-          <CardDescription>Each part of a film uses its brand font when it is here, else the stand-in shown. Adding a font with the same name replaces it.</CardDescription>
           <CardAction>
             <BrandUploadButton label="Add a font" accept=".ttf,.otf" target={{ kind: "font" }} onDone={() => void load()} />
           </CardAction>
@@ -146,7 +144,6 @@ export function BrandOverview() {
       <Card>
         <CardHeader>
           <CardTitle>Templates and artwork</CardTitle>
-          <CardDescription>The title card, name plate, &ldquo;Part 2&rdquo; card and Myth vs Fact artwork. Films need each of them, so they can be replaced but not deleted.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-5 @c2:grid-cols-2 @c3:grid-cols-3">
           {templates.map((id) => {
@@ -159,7 +156,6 @@ export function BrandOverview() {
       <Card>
         <CardHeader>
           <CardTitle>Colours</CardTitle>
-          <CardDescription>Measured from the sample films; set in the templates.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-2 @c2:grid-cols-2">
           {info.colours.map((c) => (

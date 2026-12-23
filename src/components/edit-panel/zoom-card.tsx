@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback } from "react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import type { FullEdit } from "@/hooks/use-edit";
@@ -21,9 +21,6 @@ export function ZoomCard({ edit, save }: { edit: FullEdit; save: (patch: Partial
     <Card>
       <CardHeader>
         <CardTitle>Zoom in on the doctor</CardTitle>
-        <CardDescription>
-          A slow zoom over the first sentence, then now and then the doctor closer for a few seconds, coming in on a light flash. Never while b-roll shows.
-        </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-3 text-sm">
         <div className="flex items-center gap-2">

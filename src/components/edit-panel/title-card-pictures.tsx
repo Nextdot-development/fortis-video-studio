@@ -5,7 +5,7 @@ import { ImagePlus, RefreshCw, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { BrollAdd } from "@/components/edit-panel/broll-add";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import type { FullEdit } from "@/hooks/use-edit";
 import { clock } from "@/lib/client/time";
@@ -41,7 +41,6 @@ export function TitleCardPictures({ edit, send }: Props) {
     <Card>
       <CardHeader>
         <CardTitle>Title card pictures</CardTitle>
-        <CardDescription>The picture in the frame beside each title (Centre OST). Optional: without one, the title shows alone.</CardDescription>
       </CardHeader>
       <CardContent>
       <ul className="flex flex-col gap-3">

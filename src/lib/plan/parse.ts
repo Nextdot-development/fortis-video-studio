@@ -19,6 +19,9 @@ const CENTER = /^cent(?:er|re)\s*ost\s*[:\-–—]\s*(.+)$/i;
 const CENTER_ALONE = /^cent(?:er|re)\s*ost\s*[:\-–—]?$/i;
 /** "(Intro)", "dr intro", "doctor introduction", "name plate": where the name plate goes, never a name. */
 const INTRO = /^\(?\s*(?:(?:dr|doctor)\.?\s*)?(?:intro|introduction|name\s*plate)\s*\)?\.?$/i;
+/** "Voiceover to be used", "Voice over", "VO": the row's question is read by the uploaded voice (Ask the Expert). */
+const VOICEOVER = /^(?:voice[\s-]?over|vo)\b(?:\s+(?:to\s+be\s+)?used)?\.?$/i;
+
 /** "Slide 2", "B-roll Slide 2", and "B-roll 2" (2026-12-11: some planning documents call the slides b-roll). */
 const SLIDE = new RegExp(
   String.raw`(?:b[\s-]?roll\s*(?:slides?\s*)?|slides?\s*)(\d+)\s*(?:\(([^)]*)\)|[-–—]?\s*(${TIME}${DASH}${TIME}))?`,
@@ -27,7 +30,7 @@ const SLIDE = new RegExp(
 /** Slides named at the end of a line of on-screen text ("Affects Mood, Memory & Behaviour B-roll 1"). */
 const TRAILING_SLIDES = /^(.*\S)\s+((?:b[\s-]?roll|slides?)\s*(?:slides?\s*)?\d+(?:\s*(?:,|&|\+|\/|\band\b)\s*\d+)*)\s*$/i;
 /** Column headings. "Pointers" (or "Points", "Key points") is what some documents call the on-screen text. */
-const HEADER = /^(time\s*stamps?|time|questions?|myths?|(on-?screen text|ost)(\s*\(ost\))?(\s+in\s+[a-z]+)?|pointers?|(key\s*)?points?|raw\s*(file|video|recording)s?|(suggested\s+)?b[\s-]?rolls?|(suggested\s+)?slides?)$/i;
+const HEADER = /^(time\s*stamps?|time|questions?|myths?|(on-?screen text|ost)(\s*\((ost|on-?screen text)\))?(\s+in\s+[a-z]+)?|pointers?|(key\s*)?points?|raw\s*(file|video|recording)s?|(suggested\s+)?b[\s-]?rolls?|(suggested\s+)?slides?)$/i;
 const SPEAKER = /^(dr|prof|professor)\.?\s+\S/i;
 /** "Dr Frame", "Dr shot", "Doctor on screen", "Dr talking": show the doctor here (no b-roll), never a name. */
 const DR_DIRECTION = /^(?:dr|doctor)\.?\s*(?:frame|shot|on[\s-]*screen|speaking|talking|close[\s-]*up|cam(?:era)?|visual|footage|clip|video|only|face)s?\.?$/i;
@@ -153,7 +156,8 @@ export function parsePlan(doc: DocContent): Plan {
   };
 
   const token = (raw: string, runs: Run[] | null) => {
-    let t = clean(raw);
+    // "3-:15-3:19": a slip for 3:15.
+    let t = clean(raw).replace(/^([\[(]?\s*\d{1,2})\s*[-–—.;]\s*:\s*(\d{2})(?!\d)/, "$1:$2");
     const named = CLIP_TIME.exec(t);
     if (named) {
       clip = named[1].toUpperCase();
@@ -196,11 +200,24 @@ export function parsePlan(doc: DocContent): Plan {
       current = null;
       return;
     }
+    // Ask the Expert: "Voiceover to be used" in the b-roll column marks the question row.
+    if (current && VOICEOVER.test(t)) return void (current.voiceover = true);
     const slides = readSlides(t);
     if (slides) return void addSlides(slides, t);
     if (current && INTRO.test(t)) return void (current.intro = true);
     if (current && (m = CENTER.exec(t))) {
       const b: Block = current;
+      // "Centre OST: Slide 1": the title's picture, not its words; those are the row's text (2026-12-21).
+      const picture = readSlides(clean(m[1]));
+      if (picture) {
+        addSlides(picture, t);
+        if (b.text) {
+          b.titleCard = b.text;
+          b.text = "";
+        }
+        centreNext = true;
+        return;
+      }
       b.titleCard = clean(m[1]);
       // Its bold words: red on the title card.
       if (runs) b.keywords.push(...keywordsOf(runs).filter((k) => !/^cent(?:er|re)\s*ost/i.test(k)));

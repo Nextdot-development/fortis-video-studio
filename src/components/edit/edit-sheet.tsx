@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ExternalLink, FileQuestion } from "lucide-react";
+import { FileQuestion, Maximize2 } from "lucide-react";
 import { EditActions } from "@/components/edit/edit-actions";
 import { EditStatus, editMeta } from "@/components/edit/edit-status";
 import { EditStrip } from "@/components/edit/edit-strip";
@@ -41,7 +41,7 @@ export function EditSheet({ id, onClose, onChanged }: Props) {
             <div className="mt-2 flex flex-wrap items-center gap-2">
               <StatusBadge status={edit.status} progress={edit.progress} />
               <Link href={`/edits/${edit.id}`} className="inline-flex items-center gap-1 text-13 text-muted-foreground transition-colors duration-150 hover:text-foreground">
-                <ExternalLink className="size-3.5" /> Open full page
+                <Maximize2 className="size-3.5" /> Full screen with preview
               </Link>
             </div>
             <p className="mt-2 text-13 text-muted-foreground">{editMeta(edit, edit.hospital ? hospitalShortName(edit.hospital) : null, ago(edit.updated_at))}</p>

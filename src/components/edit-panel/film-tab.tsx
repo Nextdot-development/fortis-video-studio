@@ -107,7 +107,7 @@ export function FilmTab({ edit, onChanged, save }: Props) {
                 ) : (
                   // No hospital yet (it may be left for later): chosen right here, so the film can be made.
                   <div className="mt-3 flex flex-col gap-1.5">
-                    {edit.hospital ? <p className="text-13 text-muted-foreground">The logo, the end screen and the name in the standard first line.</p> : <p className="text-13 text-warn">Choose the hospital to make the film: it picks the logo and end {isPatientSpeaks(edit.kind) ? "card" : "screen"}.</p>}
+                    {edit.hospital ? null : <p className="text-13 text-warn">Choose the hospital to make the film: it picks the logo and end {isPatientSpeaks(edit.kind) ? "card" : "screen"}.</p>}
                     <Select value={edit.hospital ?? ""} disabled={locked} onValueChange={(v) => void save({ hospital: v })}>
                       <SelectTrigger aria-label="Hospital" className="w-full max-w-80">
                         <SelectValue placeholder="Choose the hospital" />
@@ -128,7 +128,7 @@ export function FilmTab({ edit, onChanged, save }: Props) {
         </Card>
       </div>
       {!guard && <RangeCard edit={edit} save={save} />}
-      <ThumbnailCard edit={edit} onChanged={onChanged} />
+      <ThumbnailCard edit={edit} onChanged={onChanged} save={save} />
       {edit.kind === "testimonial-doctor" && <PartCard edit={edit} save={save} />}
       {edit.kind === "testimonial-long" && <PatientCard edit={edit} save={save} />}
       {/* Subtitles made from what is said: shown to be read through, corrected, or put in another language. */}

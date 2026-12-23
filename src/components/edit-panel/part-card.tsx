@@ -3,7 +3,7 @@
 import { useCallback, useState } from "react";
 import { useInstantToggle } from "@/hooks/use-instant-toggle";
 import { toast } from "sonner";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -37,7 +37,6 @@ export function PartCard({ edit, save }: { edit: FullEdit; save: (patch: Partial
     <Card>
       <CardHeader>
         <CardTitle>“Stay tuned” card</CardTitle>
-        <CardDescription>For a case told over several films: the film ends on “Stay tuned for Part {part || "2"}” (3.9 s) before the end screen.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
         <div className="flex items-center gap-2">

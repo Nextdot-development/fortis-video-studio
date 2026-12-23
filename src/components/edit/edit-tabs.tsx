@@ -12,6 +12,7 @@ import { SoundTab } from "@/components/edit-panel/sound-tab";
 import { TributeTab } from "@/components/edit-panel/tribute-tab";
 import { ZoomCard } from "@/components/edit-panel/zoom-card";
 import { TextTab } from "@/components/edit-panel/text-tab";
+import { PreviewProvider } from "@/components/edit/edit-preview";
 import { TitleCardPictures } from "@/components/edit-panel/title-card-pictures";
 import { TabCount, Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { useEdit } from "@/hooks/use-edit";
@@ -26,9 +27,11 @@ type Props = Pick<ReturnType<typeof useEdit>, "save" | "send" | "reload"> & {
   edit: NonNullable<ReturnType<typeof useEdit>["edit"]>;
   /** Keep the open tab in the URL hash (full page only). */
   hash?: boolean;
+  /** The preview beside the tabs (full page only, 2026-12-22). */
+  preview?: boolean;
 };
 
-export function EditTabs({ edit, save, send, reload, hash }: Props) {
+export function EditTabs({ edit, save, send, reload, hash, preview: withPreview = false }: Props) {
   const [tab, setTabState] = useState<Tab>("film");
   useEffect(() => {
     if (!hash) return;
@@ -76,53 +79,65 @@ export function EditTabs({ edit, save, send, reload, hash }: Props) {
   };
 
   return (
-    <Tabs value={tab} onValueChange={setTab}>
-      <TabsList aria-label="Edit sections">
-        {shown.map((t) => (
-          <TabsTrigger key={t} value={t} disabled={t !== "film" && (!ready || locked)}>
-            {labels[t]}
-            {counts[t] !== undefined && <TabCount>{counts[t]}</TabCount>}
-          </TabsTrigger>
-        ))}
-      </TabsList>
-      <TabsContent value="film">
-        <FilmTab edit={edit} onChanged={reload} save={save} />
-      </TabsContent>
-      {ready && (
-        <>
-          {guard && (
-            <TabsContent value="tribute">
-              <TributeTab key={edit.recording?.id} edit={edit} save={save} />
-            </TabsContent>
-          )}
-          {myth && (
-            <TabsContent value="questions">
-              <QuestionsTab edit={edit} save={save} onChanged={reload} />
-            </TabsContent>
-          )}
-          <TabsContent value="cuts">
-            <CutsTab edit={edit} save={save} reload={reload} />
-          </TabsContent>
-          <TabsContent value="broll">
-            <BrollTab edit={edit} send={send} />
-          </TabsContent>
-          <TabsContent value="text" className="flex flex-col gap-6">
-            {/* Long videos: the title cards' pictures, kept apart from the b-roll. */}
-            {edit.format === "long" && edit.kind !== "testimonial-doctor-long" && <TitleCardPictures edit={edit} send={send} />}
-            <TextTab edit={edit} save={save} />
-          </TabsContent>
-          <TabsContent value="framing" className="flex flex-col gap-6">
-            {edit.kind === "bg-cut" && <ZoomCard edit={edit} save={save} />}
-            <FramingTab edit={edit} save={save} />
-          </TabsContent>
-          <TabsContent value="colour">
-            <ColourTab edit={edit} save={save} />
-          </TabsContent>
-          <TabsContent value="sound">
-            <SoundTab edit={edit} save={save} />
-          </TabsContent>
-        </>
+    // The preview beside the tabs where there is room, else above them (2026-12-22); none in the side panel.
+    <PreviewProvider edit={edit} off={!withPreview}>
+      {(preview) => (
+        <div className="@container">
+          <div className={withPreview ? "grid gap-6 @[900px]:grid-cols-[minmax(0,1fr)_400px]" : ""}>
+            <div className="min-w-0 @[900px]:order-1">
+                <Tabs value={tab} onValueChange={setTab}>
+                  <TabsList aria-label="Edit sections">
+                    {shown.map((t) => (
+                      <TabsTrigger key={t} value={t} disabled={t !== "film" && (!ready || locked)}>
+                        {labels[t]}
+                        {counts[t] !== undefined && <TabCount>{counts[t]}</TabCount>}
+                      </TabsTrigger>
+                    ))}
+                  </TabsList>
+                  <TabsContent value="film">
+                    <FilmTab edit={edit} onChanged={reload} save={save} />
+                  </TabsContent>
+                  {ready && (
+                    <>
+                      {guard && (
+                        <TabsContent value="tribute">
+                          <TributeTab key={edit.recording?.id} edit={edit} save={save} />
+                        </TabsContent>
+                      )}
+                      {myth && (
+                        <TabsContent value="questions">
+                          <QuestionsTab edit={edit} save={save} onChanged={reload} />
+                        </TabsContent>
+                      )}
+                      <TabsContent value="cuts">
+                        <CutsTab edit={edit} save={save} reload={reload} />
+                      </TabsContent>
+                      <TabsContent value="broll">
+                        <BrollTab edit={edit} send={send} />
+                      </TabsContent>
+                      <TabsContent value="text" className="flex flex-col gap-6">
+                        {/* Long videos: the title cards' pictures, kept apart from the b-roll. */}
+                        {edit.format === "long" && edit.kind !== "testimonial-doctor-long" && <TitleCardPictures edit={edit} send={send} />}
+                        <TextTab edit={edit} save={save} />
+                      </TabsContent>
+                      <TabsContent value="framing" className="flex flex-col gap-6">
+                        {edit.kind === "bg-cut" && <ZoomCard edit={edit} save={save} />}
+                        <FramingTab edit={edit} save={save} />
+                      </TabsContent>
+                      <TabsContent value="colour">
+                        <ColourTab edit={edit} save={save} />
+                      </TabsContent>
+                      <TabsContent value="sound">
+                        <SoundTab edit={edit} save={save} reload={reload} />
+                      </TabsContent>
+                    </>
+                  )}
+                </Tabs>
+            </div>
+            {withPreview && <aside className="min-w-0 @[900px]:order-2 @[900px]:sticky @[900px]:top-20 @[900px]:self-start">{preview}</aside>}
+          </div>
+        </div>
       )}
-    </Tabs>
+    </PreviewProvider>
   );
 }

@@ -80,7 +80,6 @@ export function BrollNew({ number, words, initial, onAdd, onCancel }: Props) {
           </label>
         </div>
         {error && <p className="text-xs text-destructive-hover">{error}</p>}
-        <p className="text-xs text-muted-foreground">Times are from the original recording, the same as in the transcript. You can change them later.</p>
       </section>
       <section className="flex flex-col gap-2">
         <h4 className="text-13 font-medium">Video or photo</h4>

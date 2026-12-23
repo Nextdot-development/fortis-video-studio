@@ -1157,3 +1157,57 @@ nearby (it begins 0.1 s before the word); an end still runs on to the end of its
 A recording, a recording's extra part, a b-roll or a title card picture can be a file already in the studio (recordings and b-roll
 of other edits, uploads not used yet): `src/lib/stored.ts`, picked in `stored-picker.tsx`. It is linked, not copied, so it takes no
 extra space and each edit keeps its own when another is deleted.
+
+## Shorts text in time with the doctor (2026-12-21)
+
+- A heading not said word for word is placed by any telling word of it that is heard between its neighbours ("sign of underlying
+  malignancy" for "Blood In Urine May Indicate Malignancy"), from the start of that point (`weakHeading`, align.ts); only without
+  one is its time guessed.
+- Its b-roll comes with it, however the time was found. A row with one slide shows it with the row, not at a thing the row lists.
+- "Centre OST: Slide 1" names the title card's picture; its words are the row's text (`withSlideTitles` puts right edits read
+  before 2026-12-21). A mistyped time ("3-:15-3:19") starts its own row. A line never starts in the words of the line before.
+
+## BG cut: the cut-out made faster (2026-12-22)
+
+Measured on a 4K BG cut recording, the cut-out took about 0.47 s a frame; now 0.13 s (a 10 s piece: 2¼ min → 36 s), the
+same cut-out to the pixel (tests/media/matte-speed.test.ts). Frames are put together once as they arrive, only the model's
+outputs that are used are fetched, and the edge is cleaned in worker threads (cleanEdge holds everything it uses) while the
+model works on the next frame. Cut-outs of other edits made in the background wait while a film is being made.
+
+## Preview while editing (2026-12-22)
+
+Beside the editing tabs on the edit's full page ("Full screen with preview" in its side panel, which stays as it was): 6 s of the film round the moment being worked on, made as the
+film is made (`renderEdit` with a window, `renderFilm` only the chunks it falls in, at half size), so it looks and sounds as
+the finished video will. Clicking a text panel, a b-roll slide or a word in the Cuts tab moves it there; a slider picks any
+moment; it is made again 1.5 s after each change. The chunks it makes are the film's own and are kept, so the render after
+uses them. A render waits for a preview being made (src/lib/preview.ts).
+
+## Calmer BG cut zooms, no broken words, the doctor's own voice (2026-12-22)
+
+From "Stroke Can Change Your Life In Minutes": too much zooming, a jerky moment at 0:32–0:34 and a voice that broke up.
+- **Zooms** at least 10 s apart (was 4 s: six in 78 s, now three), and never with a cut in the speech inside one or just
+  before it (the one at 0:32 started 0.1 s after a jump cut and had two more inside it).
+- **Fillers** are not cut where that would leave a word on its own shorter than 0.55 s ("er, then er, any er, facial" had
+  become 0.3 s scraps); someone else's voice and repeats still go.
+- **The voice**, every type (was Myth vs Fact only): only the gaps are cleaned; while the doctor speaks the recording is used,
+  with some of the cleaned sound in a loud room. In this recording (room noise about −27 dB) the cleaning had lowered a
+  quarter of the doctor's speech by 12 dB or more.
+
+## Ask the Expert (2026-12-22)
+
+Reference: youtube.com/shorts/BzHFqOcCPG8 (Fortis Hiranandani, 83 s). Code: `src/lib/render/ask-expert.ts`.
+
+- **A normal Short** in every look (two-line heading white then yellow, hexagon name plate, full-screen b-roll with the
+  logo hidden, corner logo, hospital end screen), except how it opens.
+- **The question first**: a second voice (higher than the doctor's, ≈ 242 Hz against 155 Hz in the reference) asks
+  the question while the doctor sits and listens; the question is the two-line heading over that shot (0.2–2.85 s in
+  the reference), then the doctor answers. One question a Short (the user's choice).
+- **The voice** is uploaded (the user's choice: e.g. ElevenLabs), on New edit or later in the Sound tab; its silence before and after is
+  measured once and left out. It plays from 0.2 s into the shot, ≈ 2 dB under the doctor (the reference: ≈ 2.5 dB),
+  its top softened towards the doctor's as in Myth vs Fact, with the same "Question voice pitch". The doctor is not
+  heard under it.
+- **Planning sheet**: the row whose b-roll column says "Voiceover to be used" is the question (without one, the first
+  row). Its time is the shot of the doctor listening: as long as the voice needs plus 0.65 s (from the row's start;
+  from its end backwards when the voice is longer than the row), kept whole (no tidy cuts in it); the rest of the row
+  is left out and the answer starts at the next row. No b-roll or name plate over the question. Without a voice yet,
+  the row plays as planned with the recording's sound, and the edit says so.

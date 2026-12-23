@@ -14,13 +14,15 @@ type Props = {
   header: ReactNode;
   footer?: ReactNode;
   children: ReactNode;
+  /** Wider, for a panel beside the content (an edit with its preview). */
+  wide?: boolean;
 };
 
 /**
  * Side sheet sliding in from the right over a dimmed page; Esc, ✕ or the overlay close it.
  * Not a modal <dialog>: menus, selects and toasts (portalled to <body>) must stay usable on top of it.
  */
-export function Sheet({ onClose, label, header, footer, children }: Props) {
+export function Sheet({ onClose, label, header, footer, children, wide = false }: Props) {
   const panel = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   useEffect(() => {
@@ -61,7 +63,7 @@ export function Sheet({ onClose, label, header, footer, children }: Props) {
         aria-modal="true"
         aria-label={label}
         tabIndex={-1}
-        className="fixed inset-y-0 right-0 z-40 flex w-[min(640px,100vw)] animate-sheet-in flex-col border-l bg-card text-foreground shadow-lg outline-none"
+        className={`fixed inset-y-0 right-0 z-40 flex ${wide ? "w-[min(1080px,100vw)]" : "w-[min(640px,100vw)]"} animate-sheet-in flex-col border-l bg-card text-foreground shadow-lg outline-none`}
       >
         {/* One line of text makes it 56 px, the height of the page's top bar. */}
         <header className="flex min-h-14 shrink-0 items-start gap-4 border-b px-4 pt-3.5 pb-[13px] sm:px-6">

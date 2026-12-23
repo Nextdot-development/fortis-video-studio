@@ -3,7 +3,7 @@
 import { useCallback, useState } from "react";
 import { useInstantToggle } from "@/hooks/use-instant-toggle";
 import { toast } from "sonner";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -39,7 +39,6 @@ export function PatientCard({ edit, save }: { edit: FullEdit; save: (patch: Part
     <Card>
       <CardHeader>
         <CardTitle>Patient’s card</CardTitle>
-        <CardDescription>Shown at the bottom left from 1.3 s to 9 s.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4 text-sm">
         <div className="flex items-center gap-2">

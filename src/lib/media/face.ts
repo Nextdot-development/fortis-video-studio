@@ -7,6 +7,7 @@ import path from "node:path";
 import { FFMPEG, ffmpeg } from "@/lib/media/ffmpeg";
 import { probe } from "@/lib/media/probe";
 import { dir } from "@/lib/storage";
+import { ownedBy } from "./cache-owner";
 
 /**
  * Patient testimonials: the patient's face is blurred everywhere. Faces are found by Ultra-Light-Fast-Generic-Face-
@@ -123,10 +124,11 @@ export function faceMaskFrame(faces: Face[], w: number = FACE.maskW, h: number =
  * FACE.inW × FACE.inH RGB, at the film's rate); `cuts` are frame numbers where a new shot starts (tracking restarts).
  * Kept by `key`, so a later render reuses it.
  */
-export async function makeFaceMask(opts: { key: string; input: string[]; chain: string; frames: number; fps: string; cuts?: number[] }): Promise<string> {
+export async function makeFaceMask(opts: { owner?: string; key: string; input: string[]; chain: string; frames: number; fps: string; cuts?: number[] }): Promise<string> {
   const cacheDir = path.join(await dir("tmp"), "faces");
   await mkdir(cacheDir, { recursive: true });
   const out = path.join(cacheDir, `${createHash("sha1").update(`${opts.key}|${opts.fps}|v1`).digest("hex").slice(0, 20)}.mkv`);
+  await ownedBy(out, opts.owner);
   if (existsSync(out)) return out;
   const W = FACE.maskW, H = FACE.maskH, N = FACE.inW * FACE.inH * 3;
   const reader = spawn(FFMPEG, ["-v", "error", ...opts.input, "-filter_complex", opts.chain, "-map", "[m]", "-frames:v", String(opts.frames), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], {
@@ -194,6 +196,8 @@ export async function blurFacesInFile(file: string, kind: "photo" | "video", fps
   const hash = createHash("sha1").update(await readFile(file)).digest("hex").slice(0, 20);
   const out = path.join(cacheDir, `${hash}${kind === "photo" ? ".png" : ".mp4"}`);
   const none = path.join(cacheDir, `${hash}.none`);
+  // Made from this b-roll file: it goes when the file does.
+  await ownedBy(out, file);
   if (existsSync(out)) return out;
   if (existsSync(none)) return file;
   const info = await probe(file);
@@ -201,6 +205,7 @@ export async function blurFacesInFile(file: string, kind: "photo" | "video", fps
   const [num, den = "1"] = fps.split("/");
   const frames = kind === "photo" ? 1 : Math.max(1, Math.round((info.duration * Number(num)) / Number(den)));
   const mask = await makeFaceMask({
+    owner: file,
     key: `file:${hash}`,
     input: ["-i", file],
     chain: `[0:v]scale=${FACE.inW}:${FACE.inH},fps=${fps},format=rgb24[m]`,

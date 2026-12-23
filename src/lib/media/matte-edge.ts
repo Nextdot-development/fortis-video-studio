@@ -13,37 +13,38 @@ export const EDGE = {
   keep: 0.62, drop: 0.14,
 } as const;
 
-/** Sums over a (2r+1)² square round each pixel, by running sums. `tmp` is scratch. */
-function boxSum(src: Float32Array, w: number, h: number, r: number, out: Float32Array, tmp: Float32Array) {
-  for (let y = 0; y < h; y++) {
-    const o = y * w;
-    let s = 0;
-    for (let x = 0; x <= Math.min(r, w - 1); x++) s += src[o + x];
-    for (let x = 0; x < w; x++) {
-      tmp[o + x] = s;
-      if (x + r + 1 < w) s += src[o + x + r + 1];
-      if (x - r >= 0) s -= src[o + x - r];
-    }
-  }
-  const col = new Float64Array(w);
-  for (let y = 0; y <= Math.min(r, h - 1); y++) for (let x = 0; x < w; x++) col[x] += tmp[y * w + x];
-  for (let y = 0; y < h; y++) {
-    const o = y * w, add = (y + r + 1) * w, sub = (y - r) * w;
-    for (let x = 0; x < w; x++) {
-      out[o + x] = col[x];
-      if (y + r + 1 < h) col[x] += tmp[add + x];
-      if (y - r >= 0) col[x] -= tmp[sub + x];
-    }
-  }
-}
-
 /**
  * Cleans the top `rows` rows (where b-roll shows) of one frame in place: `rgb` 8-bit colours, `alpha` the model's mask
- * (0–1). Returns the mask as 8-bit.
+ * (0–1). Returns the mask as 8-bit. `edge`: the settings above (given in a worker thread, where nothing outside it exists).
  */
-export function cleanEdge(rgb: Uint8Array, alpha: ArrayLike<number>, w: number, h: number, rows = h): Uint8Array {
+export function cleanEdge(rgb: Uint8Array, alpha: ArrayLike<number>, w: number, h: number, rows = h, edge: typeof EDGE = EDGE): Uint8Array {
+  // Everything it uses is inside it or passed in: matte.ts also runs it in worker threads, from its source text.
+  const E = edge;
+  /** Sums over a (2r+1)² square round each pixel, by running sums. `tmp` is scratch. */
+  function boxSum(src: Float32Array, w: number, h: number, r: number, out: Float32Array, tmp: Float32Array) {
+    for (let y = 0; y < h; y++) {
+      const o = y * w;
+      let s = 0;
+      for (let x = 0; x <= Math.min(r, w - 1); x++) s += src[o + x];
+      for (let x = 0; x < w; x++) {
+        tmp[o + x] = s;
+        if (x + r + 1 < w) s += src[o + x + r + 1];
+        if (x - r >= 0) s -= src[o + x - r];
+      }
+    }
+    const col = new Float64Array(w);
+    for (let y = 0; y <= Math.min(r, h - 1); y++) for (let x = 0; x < w; x++) col[x] += tmp[y * w + x];
+    for (let y = 0; y < h; y++) {
+      const o = y * w, add = (y + r + 1) * w, sub = (y - r) * w;
+      for (let x = 0; x < w; x++) {
+        out[o + x] = col[x];
+        if (y + r + 1 < h) col[x] += tmp[add + x];
+        if (y - r >= 0) col[x] -= tmp[sub + x];
+      }
+    }
+  }
   const k = w / 1080;
-  const band = Math.max(1, Math.round(EDGE.band * k)), reach = Math.max(2, Math.round(EDGE.reach * k));
+  const band = Math.max(1, Math.round(E.band * k)), reach = Math.max(2, Math.round(E.reach * k));
   const out = new Uint8Array(w * h);
   // The mask's own levels: its faint haze cleared, its near-solid made solid.
   const level = (a: number) => Math.max(0, Math.min(1, (a - 0.06) / 0.88));
@@ -84,12 +85,12 @@ export function cleanEdge(rgb: Uint8Array, alpha: ArrayLike<number>, w: number, 
     const f = known ? [F[0][j] / inW[j], F[1][j] / inW[j], F[2][j] / inW[j]] : I;
     const d = [f[0] - b[0], f[1] - b[1], f[2] - b[2]];
     const far = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-    const apart = known && far > EDGE.differ * EDGE.differ;
+    const apart = known && far > E.differ * E.differ;
     if (apart) {
       const like = ((I[0] - b[0]) * d[0] + (I[1] - b[1]) * d[1] + (I[2] - b[2]) * d[2]) / far;
       // Easing in as the colours get far enough apart to tell.
-      const trust = Math.min(1, (Math.sqrt(far) - EDGE.differ) / EDGE.differ);
-      const most = Math.max(0, Math.min(1, (like - EDGE.drop) / (EDGE.keep - EDGE.drop)));
+      const trust = Math.min(1, (Math.sqrt(far) - E.differ) / E.differ);
+      const most = Math.max(0, Math.min(1, (like - E.drop) / (E.keep - E.drop)));
       a = Math.min(a, 1 - trust * (1 - most));
     }
     out[i] = Math.round(a * 255);

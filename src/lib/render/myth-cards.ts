@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { DEFAULT_THUMBNAIL_FRAME, thumbnailFilter, type ThumbnailFrame } from "./thumbnail-frame";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
@@ -478,16 +479,16 @@ export async function mythCardClips(opts: { cards: MythCard[]; speaker: Speaker;
  * BG cut's opening poster: the edit's thumbnail, filling the 9:16 frame (cropped to it, never stretched), held for
  * `length` seconds. Kept by the file's content.
  */
-export async function posterClip(image: string, length: number, fps: string): Promise<string> {
+export async function posterClip(image: string, length: number, fps: string, frame: ThumbnailFrame = DEFAULT_THUMBNAIL_FRAME): Promise<string> {
   const cacheDir = path.join(await dir("tmp"), "myth-cards");
   await mkdir(cacheDir, { recursive: true });
-  const hash = createHash("sha1").update(await readFile(image)).update(`|poster|${length}|${fps}`).digest("hex").slice(0, 16);
+  const hash = createHash("sha1").update(await readFile(image)).update(`|poster|${length}|${fps}|${JSON.stringify(frame)}`).digest("hex").slice(0, 16);
   const out = path.join(cacheDir, `${hash}.mp4`);
   if (existsSync(out)) return out;
   const tmp = `${out}.part.mp4`;
   await ffmpeg([
     "-loop", "1", "-framerate", fps, "-i", image, "-t", length.toFixed(3),
-    "-vf", "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+    "-vf", `${thumbnailFilter(frame, 1080, 1920)},setsar=1,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p`,
     "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-r", fps, "-an", tmp,
   ]);
   await rename(tmp, out);

@@ -93,7 +93,7 @@ export function EditRenderCard({ edit, onChanged }: Props) {
         )}
         {edit.film_downloaded_at && (
           <p className="text-13 text-muted-foreground">
-            Downloaded. The raw recording is kept until you delete this edit.
+            Downloaded.
           </p>
         )}
       </CardContent>

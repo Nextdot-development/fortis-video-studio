@@ -1,5 +1,6 @@
 "use client";
 
+import { useShowInPreview } from "@/components/edit/edit-preview";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Headphones, Loader2, Pencil, Scissors } from "lucide-react";
 import { AutosaveBar } from "@/components/autosave-bar";
@@ -38,6 +39,7 @@ type Props = {
 const id = (c: Cut) => `${c.from}-${c.to}`;
 
 export function CutsTab({ edit, save, reload }: Props) {
+  const showInPreview = useShowInPreview();
   const timeline = edit.timeline as Timeline | null;
   const duration = edit.recording?.duration ?? 0;
   const cuts = useMemo(
@@ -152,6 +154,8 @@ export function CutsTab({ edit, save, reload }: Props) {
   /** A word clicked: cut it if it is in the film, put it back if it is cut; Shift+click, every word from the last one. */
   const clickWord = (list: Spoken[], w: Spoken, index: number, range: boolean) => {
     if (!timeline) return;
+    // The preview goes to the word clicked (made again once the cut is saved).
+    showInPreview({ raw: w.start });
     const inHindi = list === hindi;
     const segs = pending ?? timeline.segments;
     if (range && anchor && anchor.hindi === inHindi) {
@@ -235,10 +239,7 @@ export function CutsTab({ edit, save, reload }: Props) {
       <CardHeader>
         <CardTitle>Cuts</CardTitle>
         <CardDescription>
-          Every cut sits in a pause. Switch a cut off to put that part back in
-          the film, or add your own below.
-          {timeline &&
-            ` Kept: ${clock(timeline.duration)} of ${clock(duration)}.`}
+          {timeline && `Kept: ${clock(timeline.duration)} of ${clock(duration)}.`}
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -264,16 +265,16 @@ export function CutsTab({ edit, save, reload }: Props) {
               <Label htmlFor="tidy">Tidy the speech</Label>
               <p className="text-13 text-muted-foreground">
                 {!words
-                  ? "Shortens long pauses and cuts fillers (um, uh), repeated words, false starts and anyone prompting off camera. Needs the transcript below."
+                  ? "Needs the transcript."
                   : tidyBusy
                     ? tidyShown
                       ? "Tidying…"
                       : "Putting the tidy cuts back…"
                     : tidyOn && tally.length
-                    ? `Took out ${tally.join(", ")}: ${tidied.reduce((a, c) => a + c.to - c.from, 0).toFixed(1)} s. Switch a cut off below to keep it.`
+                    ? `Took out ${tally.join(", ")}: ${tidied.reduce((a, c) => a + c.to - c.from, 0).toFixed(1)} s.`
                     : tidyOn
-                      ? "Nothing to tidy: no long pauses, fillers or repeats in the kept parts."
-                      : `Off: long pauses, fillers, repeated words and false starts stay in.${isMyth ? " Voices other than the doctor's are always cut." : ""}`}
+                      ? "Nothing to tidy."
+                      : "Off."}
               </p>
             </div>
             <Switch id="tidy" checked={tidyShown && !!words} disabled={!words} onCheckedChange={setTidy} />
@@ -283,10 +284,6 @@ export function CutsTab({ edit, save, reload }: Props) {
           <div className="mb-4 flex items-center justify-between gap-4 rounded-sm border px-3.5 py-3">
             <div>
               <Label htmlFor="extra-fillers">Also cut “like”, “so”, “you know”</Label>
-              <p className="text-13 text-muted-foreground">
-                And “basically”, “actually”, “kind of”. Off by default: they often carry meaning. A single word goes only next to a comma
-                (“so, the patient”); “you know” and “kind of” always.
-              </p>
             </div>
             <Switch id="extra-fillers" checked={extraShown} onCheckedChange={setExtra} />
           </div>
@@ -295,10 +292,6 @@ export function CutsTab({ edit, save, reload }: Props) {
           <div className="mb-4 flex items-center justify-between gap-4 rounded-sm border px-3.5 py-3">
             <div>
               <Label htmlFor="tight-pauses">Cut every pause</Label>
-              <p className="text-13 text-muted-foreground">
-                Every pause of 0.3 s or more down to a quick breath (about 0.15 s), for a tighter film. Off: only pauses over 0.7 s are shortened, to
-                about 0.35 s. Single pauses can be cut or put back in the transcript below.
-              </p>
             </div>
             <Switch id="tight-pauses" checked={tightShown} onCheckedChange={setTight} />
           </div>

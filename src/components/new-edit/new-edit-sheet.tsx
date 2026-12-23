@@ -8,6 +8,7 @@ import type { SlideInfo } from "@/components/new-edit/broll-row";
 import { FormSection } from "@/components/new-edit/form-section";
 import { KindPicker } from "@/components/new-edit/kind-picker";
 import { EMPTY_MYTH, MythSection, mythLines, type MythInput } from "@/components/new-edit/myth-section";
+import { AskSection } from "@/components/new-edit/ask-section";
 import { ThumbnailSection } from "@/components/new-edit/thumbnail-section";
 import { PlanSection } from "@/components/new-edit/plan-section";
 import { RecordingSection, type RecordingMode } from "@/components/new-edit/recording-section";
@@ -41,14 +42,8 @@ const EMPTY_SPEAKER: Speaker = {
   organisation: null,
 };
 
-/** Edit types that work without a planning document, and what one adds for each. */
-const OPTIONAL_PLAN = {
-  "bg-cut": "Not needed: the captions are made from what the doctor says. Add one to plan b-roll slides and cuts.",
-  testimonial: "Not needed: the subtitles are made from what the patient says. Add one to plan b-roll slides and cuts.",
-  "testimonial-doctor": "Not needed: on-screen text can be added later in the On-screen text tab, and b-roll in the B-roll tab. Add one to bring them in from it.",
-  "testimonial-long": "Not needed: the subtitles are made from what the patient says. Add one to plan b-roll slides and cuts.",
-  "testimonial-doctor-long": "Not needed: the subtitles are made from what the doctor says. Add one for the title card, b-roll and subtitles of its own.",
-} as const;
+/** Edit types that work without a planning document. */
+const OPTIONAL_PLAN = { "bg-cut": true, testimonial: true, "testimonial-doctor": true, "testimonial-long": true, "testimonial-doctor-long": true } as const;
 
 function slidesOf(read: Plan | null): SlideInfo[] {
   const plan = read ? withTitles(read) : null;
@@ -96,6 +91,10 @@ export function NewEditSheet({ onClose, onCreated, initialKind = null }: Props) 
     [],
   );
   const isMyth = kind === "myth-fact";
+  // Ask the Expert: the question read aloud (optional here; it can be added later in the Sound tab).
+  const isAsk = kind === "ask-expert";
+  const [askVoice, setAskVoice] = useState<{ ref: FileRef | null; busy: boolean }>({ ref: null, busy: false });
+  const onAskVoice = useCallback((ref: FileRef | null, busy: boolean) => setAskVoice((v) => (v.ref === ref && v.busy === busy ? v : { ref, busy })), []);
   // Guard of Honour: no speaker, planning document or b-roll; its lines are null until they are changed.
   const guard = isGuard(kind);
   const [tribute, setTribute] = useState<string | null>(null);
@@ -133,6 +132,10 @@ export function NewEditSheet({ onClose, onCreated, initialKind = null }: Props) 
   const tributeText = tribute ?? plannedTribute;
   const plannedMyths = useMemo(() => mythsFromPlan(reader.plan).map((q) => q.text).join("\n"), [reader.plan]);
   const myth = mythTyped || !plannedMyths ? typedMyth : { ...typedMyth, questions: plannedMyths };
+  const askQuestion = useMemo(() => {
+    const blocks = reader.plan?.blocks ?? [];
+    return (blocks.find((b) => b.voiceover) ?? blocks[0])?.text || null;
+  }, [reader.plan]);
   const hospital = guard ? chosenHospital || reader.plan?.hospital || "" : filmHospital(speaker, chosenHospital || reader.plan?.hospital || "");
   const slides = useMemo(() => slidesOf(reader.plan), [reader.plan]);
   // Title card pictures (long videos, not the doctor-tells testimonial whose title card is text only) are not b-roll.
@@ -180,6 +183,8 @@ export function NewEditSheet({ onClose, onCreated, initialKind = null }: Props) 
             ? "Add the myths, one per line."
             : isMyth && (myth.voiceBusy || myth.photoBusy)
               ? "Waiting for the Myth vs Fact uploads…"
+              : isAsk && askVoice.busy
+                ? "Waiting for the question voice upload…"
               : brollBusy
             ? "Waiting for b-roll uploads…"
             : thumbnail.busy
@@ -198,7 +203,9 @@ export function NewEditSheet({ onClose, onCreated, initialKind = null }: Props) 
     tribute !== null ||
     !!myth.questions.trim() ||
     !!myth.voice ||
-    !!myth.photo;
+    !!myth.photo ||
+    !!askVoice.ref ||
+    askVoice.busy;
   const close = () => (started && !submitting ? setConfirmClose(true) : onClose());
 
   async function submit() {
@@ -220,6 +227,7 @@ export function NewEditSheet({ onClose, onCreated, initialKind = null }: Props) 
           range: guard ? null : range,
           kind,
           guard: guard && tributeText !== null ? { lines: guardLines(tributeText) } : null,
+          question: isAsk && askVoice.ref ? { voice: askVoice.ref } : null,
           myth: isMyth ? { questions: mythLines(myth.questions), voice: myth.voice, photo: myth.photo, subtitles: myth.subtitles, introClip: myth.introClip } : null,
         }),
       });
@@ -263,13 +271,9 @@ export function NewEditSheet({ onClose, onCreated, initialKind = null }: Props) 
       <RecordingSection mode={mode} onMode={setMode} uploads={uploads} drive={drive} suggestedLink={rawLink} imp={imp} />
       {guard && (
         <>
-          <p className="-mt-3 text-13 text-muted-foreground">
-            Add the clips of the ceremony in the order they should play. They dissolve into one another; their own sound is not used, only music. How much of each is shown can be set after, in the Tribute tab.
-          </p>
           <PlanSection
             reader={reader}
             optional
-            description="The tribute as paragraphs. Its sentences become the lines on screen, its raw file link the recording, and the hospital it names the logo. Without one, the standard lines are used."
             summary={
               <p className="text-13 text-muted-foreground" role="status">
                 {plannedTribute ? `${reader.plan!.tribute!.length} lines read, shown below. Long sentences are split so each fits the screen.` : "No tribute text was found in this document, so the standard lines are used."}
@@ -283,7 +287,7 @@ export function NewEditSheet({ onClose, onCreated, initialKind = null }: Props) 
         </>
       )}
       {guard ? null : kind && kind in OPTIONAL_PLAN ? (
-        <PlanSection reader={reader} optional description={OPTIONAL_PLAN[kind as keyof typeof OPTIONAL_PLAN]} />
+        <PlanSection reader={reader} optional />
       ) : (
         <PlanSection reader={reader} />
       )}
@@ -305,7 +309,7 @@ export function NewEditSheet({ onClose, onCreated, initialKind = null }: Props) 
         </div>
       </FormSection>
       <FormSection label={isPatientSpeaks(kind) ? "3. Patient and title" : "3. Name plate and title"}>
-        <Field label="Title" htmlFor="title" optional hint="Without one, the edit is named after its type and the doctor.">
+        <Field label="Title" htmlFor="title" optional>
           <Input id="title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="What Is White Coat Hypertension?" />
         </Field>
         <SpeakerFields
@@ -320,10 +324,11 @@ export function NewEditSheet({ onClose, onCreated, initialKind = null }: Props) 
       </FormSection>
       </>)}
       {isMyth && <MythSection number={4} value={myth} onChange={onMyth} />}
+      {isAsk && <AskSection number={4} question={askQuestion} onChange={onAskVoice} />}
       {/* Long videos: the title cards' pictures in their own section, apart from the b-roll. */}
-      {!guard && reader.plan && titleRows.length > 0 && <BrollSection number={isMyth ? 5 : 4} titles slides={titleRows} links={brollLinks} onChange={onBroll} />}
-      {!guard && reader.plan && <BrollSection number={(isMyth ? 5 : 4) + (titleRows.length ? 1 : 0)} slides={brollRows} links={brollLinks} onChange={onBroll} />}
-      <ThumbnailSection number={guard ? 4 : 4 + (isMyth ? 1 : 0) + (reader.plan ? 1 : 0) + (reader.plan && titleRows.length ? 1 : 0)} onChange={onThumbnail} poster={kind === "bg-cut"} />
+      {!guard && reader.plan && titleRows.length > 0 && <BrollSection number={isMyth || isAsk ? 5 : 4} titles slides={titleRows} links={brollLinks} onChange={onBroll} />}
+      {!guard && reader.plan && <BrollSection number={(isMyth || isAsk ? 5 : 4) + (titleRows.length ? 1 : 0)} slides={brollRows} links={brollLinks} onChange={onBroll} />}
+      <ThumbnailSection number={guard ? 4 : 4 + (isMyth || isAsk ? 1 : 0) + (reader.plan ? 1 : 0) + (reader.plan && titleRows.length ? 1 : 0)} onChange={onThumbnail} poster={kind === "bg-cut"} />
       <ConfirmDialog
         open={confirmClose}
         title="Discard this new edit?"

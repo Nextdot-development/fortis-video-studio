@@ -19,6 +19,7 @@ export async function GET(req: Request, ctx: RouteContext<"/api/edits/[id]/text-
   const text = (q.get("text") ?? "").slice(0, 400);
   const size = Number(q.get("size") ?? 1) || 1;
   const keywords = (q.get("keywords") ?? "").split("|").map((k) => k.trim()).filter(Boolean);
+  const breakAt = Number(q.get("break") ?? 0) || undefined;
   const t = Math.max(0, Math.min(Number(q.get("t") ?? 1), (edit.recording?.duration ?? 2) - 0.1));
   const { w: W, h: H } = CANVAS[edit.format];
   const settings = withDefaults(edit.settings as never);
@@ -26,7 +27,7 @@ export async function GET(req: Request, ctx: RouteContext<"/api/edits/[id]/text-
 
   const layers =
     edit.format === "short"
-      ? [gradientRaster(W, H), ...(text ? [shortTextRaster(text, size, keywords, (edit.settings as { textColours?: string } | null)?.textColours === "keywords" ? "keywords" : "lines")] : [])]
+      ? [gradientRaster(W, H), ...(text ? [shortTextRaster(text, size, keywords, (edit.settings as { textColours?: string } | null)?.textColours === "keywords" ? "keywords" : "lines", breakAt)] : [])]
       : text
         ? [subtitleRaster(subtitlePages(text, size)[0] ?? [], keywords, size)]
         : [];

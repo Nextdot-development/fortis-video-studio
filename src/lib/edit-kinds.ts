@@ -1,5 +1,5 @@
 /** What an edit makes, chosen first on New edit. Safe for the browser. */
-export type EditKind = "long" | "short" | "myth-fact" | "bg-cut" | "testimonial" | "testimonial-doctor" | "testimonial-long" | "testimonial-doctor-long" | "guard-honour";
+export type EditKind = "long" | "short" | "ask-expert" | "myth-fact" | "bg-cut" | "testimonial" | "testimonial-doctor" | "testimonial-long" | "testimonial-doctor-long" | "guard-honour";
 
 export type EditKindInfo = {
   id: EditKind;
@@ -23,6 +23,13 @@ export const EDIT_KINDS: EditKindInfo[] = [
     id: "short",
     label: "Short",
     description: "9:16 doctor explainer: two-line heading, name plate, b-roll, end card.",
+    format: "short",
+    template: true,
+  },
+  {
+    id: "ask-expert",
+    label: "Ask the Expert",
+    description: "9:16 Short: a voice asks the question while the doctor listens, then the doctor answers. Two-line heading, name plate, b-roll, end card.",
     format: "short",
     template: true,
   },
@@ -93,7 +100,9 @@ export const isTestimonial = (kind: string | null | undefined) => TESTIMONIAL_KI
 export const isPatientSpeaks = (kind: string | null | undefined) => kind === "testimonial" || kind === "testimonial-long";
 /** Patient testimonials told by the doctor (Short and long): b-roll is shown as it is, unless its "Blur faces" switch is on. */
 /** The normal Short's on-screen text (look, colours, each text in one shot): the Short, and the short testimonial told by the doctor. */
-export const hasShortText = (kind: string | null | undefined) => !kind || kind === "short" || kind === "testimonial-doctor";
+export const hasShortText = (kind: string | null | undefined) => !kind || kind === "short" || kind === "ask-expert" || kind === "testimonial-doctor";
+/** Ask the Expert: a Short that opens on its question, read by an uploaded voice (render/ask-expert.ts). */
+export const isAskExpert = (kind: string | null | undefined) => kind === "ask-expert";
 export const isDoctorTells = (kind: string | null | undefined) => kind === "testimonial-doctor" || kind === "testimonial-doctor-long";
 
 export const editKind = (id: string | null | undefined): EditKindInfo | null => EDIT_KINDS.find((k) => k.id === id) ?? null;

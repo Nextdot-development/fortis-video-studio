@@ -68,7 +68,6 @@ export function DriveLinksInput({ drive, onDownload }: Props) {
           </Button>
         )}
       </div>
-      {drive.ready && !onDownload && <p className="text-13 text-muted-foreground">They download on the server when you create the edit.</p>}
     </div>
   );
 }

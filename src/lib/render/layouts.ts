@@ -1,4 +1,5 @@
 import { fontFor } from "./fonts";
+import { lineBreakOf } from "@/lib/plan/line-break";
 import { advance, glyphRun, linesSvg, rasterLines, rasterSvg, wrap, type Raster, type Span } from "./text";
 
 /** Measured from the samples; see docs/house-style.md. */
@@ -146,12 +147,11 @@ export function titleRedWords(title: string, keywords: string[], lines: string[]
 }
 
 /** Splits on-screen text the way the editors do: the larger half of the words first, or at a ; near the middle. */
-export function splitTwoLines(text: string): [string, string] {
+export function splitTwoLines(text: string, breakAt?: number): [string, string] {
   const words = text.trim().split(/\s+/);
   if (words.length < 2) return [text.trim(), ""];
-  const mid = Math.ceil(words.length / 2);
-  const punct = words.findIndex((w, i) => i < words.length - 1 && /;$/.test(w));
-  const at = punct >= 0 && Math.abs(punct + 1 - mid) <= 2 ? punct + 1 : mid;
+  // The editor's chosen word for the second line, else the middle.
+  const at = lineBreakOf(words, breakAt);
   return [words.slice(0, at).join(" "), words.slice(at).join(" ")];
 }
 
@@ -171,12 +171,13 @@ export const TEXT_SCALE = { min: 0.7, max: 1.5 };
  */
 export type ShortTextColours = "lines" | "keywords";
 
-export function shortTextRaster(text: string, scale = 1, keywords: string[] = [], colours: ShortTextColours = "lines"): Raster & { size: number; lines: string[]; spans: Span[][] } {
+/** `breakAt`: the word (counted from 0) the second line starts from, as the editor chose; absent = automatic. */
+export function shortTextRaster(text: string, scale = 1, keywords: string[] = [], colours: ShortTextColours = "lines", breakAt?: number): Raster & { size: number; lines: string[]; spans: Span[][] } {
   const { font } = fontFor("shortText");
   const L = SHORT_TEXT;
   const k = textScale(scale);
   const base = L.size * k;
-  let lines = splitTwoLines(text).filter(Boolean);
+  let lines = splitTwoLines(text, breakAt).filter(Boolean);
   const widest = (size: number) => Math.max(...lines.map((l) => advance(font, l, size)));
   let size = base;
   if (widest(size) > L.maxWidth) size = Math.max(base * L.minScale, (base * L.maxWidth) / widest(base));

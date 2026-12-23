@@ -15,6 +15,12 @@ function phrasesOutsidePlate(phrases: CaptionPhrase[], plate: Timeline["plate"])
   });
 }
 
+/** Where the film's speech jumps: the end of each kept part but the last (film seconds). */
+const jumps = (segments: { from: number; to: number }[]) => {
+  let at = 0;
+  return segments.slice(0, -1).map((s) => (at += s.to - s.from));
+};
+
 /**
  * BG cut: the edit is worked out like a Short (cuts, tidying, b-roll from the planning document), then given its
  * own look: no on-screen text panels or title cards (word-by-word captions instead), the Shorts name plate, and the
@@ -49,7 +55,7 @@ export function bgcutTimeline(input: {
   const said = (input.captionWords ?? input.words ?? []).filter((w) => t.segments.some((s) => (w.start + w.end) / 2 >= s.from && (w.start + w.end) / 2 <= s.to)).map((w) => ({ text: w.text, start: out(w.start), end: out(w.end) }));
   return {
     ...t,
-    zooms: input.zooms === false ? [] : placeZooms(said, t.brolls, t.duration),
+    zooms: input.zooms === false ? [] : placeZooms(said, t.brolls, t.duration, jumps(t.segments)),
     panels: [],
     titleCards: [],
     // Captions read cleanly (cleanWords): no filler sounds, "I", capitals, British spelling.

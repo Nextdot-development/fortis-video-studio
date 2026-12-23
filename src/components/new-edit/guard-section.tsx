@@ -16,7 +16,7 @@ type Props = { hospital: string; onHospital: (id: string) => void; lines: string
 export function GuardSection({ hospital, onHospital, lines, onLines }: Props) {
   return (
     <FormSection label="3. Hospital and tribute">
-      <Field label="Hospital" htmlFor="guard-hospital" hint="Picks the logo and end screen, and is named in the first line.">
+      <Field label="Hospital" htmlFor="guard-hospital">
         <Select value={hospital} onValueChange={onHospital}>
           <SelectTrigger id="guard-hospital" className="w-full @c2:max-w-[384px]">
             <SelectValue placeholder="Choose the hospital">{hospital ? hospitalName(hospital) : null}</SelectValue>
@@ -30,7 +30,7 @@ export function GuardSection({ hospital, onHospital, lines, onLines }: Props) {
           </SelectContent>
         </Select>
       </Field>
-      <Field label="Lines of tribute" htmlFor="guard-lines" hint="One line on screen per row, in order. Change the words, remove rows, or leave them as they are.">
+      <Field label="Lines of tribute" htmlFor="guard-lines">
         <Textarea
           id="guard-lines"
           rows={9}

@@ -82,6 +82,39 @@ const HEADING_STOP = new Set(["the", "a", "an", "and", "or", "of", "to", "in", "
 /** Same word allowing another ending ("donor" / "donors", "medically" / "medical"). */
 const like = (a: string, b: string) => a === b || (a.length >= 4 && b.length >= 4 && a.slice(0, 4) === b.slice(0, 4) && Math.abs(a.length - b.length) <= 3);
 
+/** Words a new point starts with ("or it can be a sign of…", "So we should not…"). */
+const OPENERS = new Set(["or", "but", "so", "when", "if", "because", "either", "also", "then", "sometimes"]);
+/** How far back from a heading's word its point is looked for, and how far from the guess it may be (seconds). */
+const WEAK = { back: 3, reach: 5 };
+
+/**
+ * A heading not said in its own words, placed by the few of them that are heard (2026-12-21: "Blood In Urine May Indicate
+ * Malignancy" for "or it can be a sign of underlying malignancy" was guessed 5 s late). Any telling word of it said between
+ * `lo` and `hi` counts; its point starts at the pause, punctuation or opening word before it. Of those, the one nearest
+ * the guess. Null when none of its words is said there.
+ */
+export function weakHeading(words: Word[], text: string, guess: number, lo: number, hi: number): { at: number; end: number } | null {
+  const want = norm(text).filter((t) => t.length >= 4 && !HEADING_STOP.has(t));
+  let best: { at: number; end: number } | null = null;
+  words.forEach((w, i) => {
+    if (w.start < lo || w.start >= hi || !norm(w.text).some((s) => want.some((t) => like(t, s)))) return;
+    let k = i;
+    while (k > 0 && !OPENERS.has(norm(words[k].text)[0] ?? "")) {
+      const prev = words[k - 1];
+      if (/[,.;:?!]$/.test(prev.text.trim()) || words[k].start - prev.end >= 0.5 || prev.start < lo || w.start - prev.start > WEAK.back) break;
+      k--;
+    }
+    const at = words[k].start;
+    if (Math.abs(at - guess) <= WEAK.reach && (best === null || Math.abs(at - guess) < Math.abs(best.at - guess))) {
+      // Said by the end of its sentence, a pause, or where the next point is said; at most 4 s on.
+      let e = i;
+      while (e + 1 < words.length && !/[.?!]$/.test(words[e].text.trim()) && words[e + 1].start - words[e].end < 0.6 && words[e + 1].start < hi && words[e + 1].end - w.end < 4) e++;
+      best = { at, end: words[e].end };
+    }
+  });
+  return best;
+}
+
 /** How far before / after its planned time a heading's words are looked for when all headings are placed together. */
 export const HEADINGS_REACH = { before: 8, after: 8 };
 /** Least share of a heading's (weighted) words that must be heard for a match. */
@@ -160,8 +193,13 @@ export function alignHeadings(words: Word[], headings: { text: string; planned: 
     const prev = path.slice(0, k).reduce<number>((m, x) => (x === null ? m : x), -Infinity);
     // The start of the point: an earlier match of the same heading in the same sentence, its words reaching the one
     // chosen ("mood, emotional well-being, concentration, memory and behaviour": from "mood", not "memory").
+    // Not back into the words of the heading before ("Exercise regularly, get good sleep…" then "Get regular health
+    // check-ups", 2026-12-21: the second began at "regularly" and the first was up for half a second).
+    const j = path.slice(0, k).findLastIndex((x) => x !== null);
+    const before = j < 0 ? undefined : cands[j].find((c) => c.at === path[j]);
     let best = chosen;
     for (const c of cands[k]) {
+      if (before && before.last < chosen.i && c.i <= before.last) continue;
       if (c.at >= best.at || c.at <= prev + 0.5 || c.at + c.reach < chosen.at) continue;
       let sameSentence = true;
       for (let j = c.i; j < chosen.i; j++) if (ends(j)) sameSentence = false;

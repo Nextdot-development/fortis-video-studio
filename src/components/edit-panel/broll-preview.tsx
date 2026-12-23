@@ -58,14 +58,34 @@ export function BrollPreview({ format, frame, src, kind, background, width, onFr
     visibility: (g ? "visible" : "hidden") as "visible" | "hidden",
   };
   const draggable = !!onFrame && !!eff;
+  // The mouse wheel (or a two-finger pinch) over the picture zooms it, 1× to 4×, like a map (2026-12-22).
+  const box = useRef<HTMLDivElement>(null);
+  const latest = useRef({ frame, onFrame });
+  useEffect(() => {
+    latest.current = { frame, onFrame };
+  });
+  useEffect(() => {
+    const el = box.current;
+    if (!el || !draggable) return;
+    const wheel = (e: WheelEvent) => {
+      const { frame: f, onFrame: set } = latest.current;
+      if (!set) return;
+      e.preventDefault();
+      const zoom = Math.min(4, Math.max(1, f.zoom * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015))));
+      set({ ...f, zoom: Math.round(zoom * 100) / 100 });
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => el.removeEventListener("wheel", wheel);
+  }, [draggable]);
   const band = bgcut ? { left: 0, top: 0, width: W * k, height: BGCUT_BAND.bottom * k } : null;
   const fadeFrom = `${((BGCUT_BAND.solid / BGCUT_BAND.bottom) * 100).toFixed(1)}%`;
 
   return (
     <div
-      className={cn("relative shrink-0 touch-none overflow-hidden rounded-md bg-black select-none", draggable && "cursor-grab active:cursor-grabbing")}
+      ref={box}
+      className={cn("group relative shrink-0 touch-none overflow-hidden rounded-md bg-black select-none", draggable && "cursor-grab active:cursor-grabbing")}
       style={{ width, height: (H * width) / W }}
-      title={draggable ? (bgcut || g?.fullScreen ? "Drag to move the picture" : "Drag to move the b-roll; Shift-drag moves the picture inside it") : undefined}
+      title={draggable ? (bgcut || g?.fullScreen ? "Drag to move the picture, scroll to zoom" : "Drag to move the b-roll, Shift-drag to move the picture inside it, scroll to zoom") : undefined}
       onPointerDown={(e) => {
         if (!draggable) return;
         drag.current = { x: e.clientX, y: e.clientY, from: frame, pan: !!bgcut || !!g?.fullScreen || e.shiftKey, moving: false };
@@ -126,6 +146,11 @@ export function BrollPreview({ format, frame, src, kind, background, width, onFr
           className={cn("pointer-events-none absolute inset-0 size-full transition-opacity", cutout ? "opacity-100" : "opacity-0")}
           onLoad={() => setCutout(true)}
         />
+      )}
+      {draggable && (
+        <span className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-xs bg-black/60 px-1.5 py-0.5 text-[11px] text-white opacity-0 transition-opacity group-hover:opacity-100">
+          Drag · scroll to zoom
+        </span>
       )}
     </div>
   );

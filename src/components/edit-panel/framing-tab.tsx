@@ -141,12 +141,6 @@ export function FramingTab({ edit, save }: Props) {
                 </div>
               </div>
             ))}
-            <p className="text-13 text-muted-foreground">
-              {!room.x || !room.y
-                ? `The picture already fills the film ${!room.x && !room.y ? "both ways" : !room.x ? "side to side" : "top to bottom"}; zoom in to move it that way. `
-                : ""}
-              Zooming past about 1.5× makes the picture softer. Double-click a slider to reset it.
-            </p>
           </div>
         </div>
         <AutosaveBar state={auto} rendered={edit.status === "done"} onReset={() => setFraming(DEFAULT_FRAMING)} resetLabel="Reset framing" />

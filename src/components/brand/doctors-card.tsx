@@ -5,7 +5,7 @@ import { FileDown, Loader2, Pencil, Plus, Search, Stethoscope, Trash2 } from "lu
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
@@ -54,7 +54,6 @@ export function DoctorsCard() {
     <Card>
       <CardHeader>
         <CardTitle>Doctors</CardTitle>
-        <CardDescription>Picked from on New edit and in the name plate: their name, designation and hospital fill in together.</CardDescription>
         <CardAction className="flex items-center gap-2">
           {doctors && <Badge>{doctors.length} doctors</Badge>}
         </CardAction>

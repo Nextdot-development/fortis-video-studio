@@ -126,7 +126,19 @@ export function TranscriptCard({ edit, onChanged }: { edit: FullEdit; onChanged:
                       </td>
                     ) : (
                       <>
-                        <td className="px-3 py-2">{l.text}</td>
+                        {/* A double-click on the line edits it (2026-12-22), as the pencil does. */}
+                        <td
+                          className={locked || saving || editing !== null ? "px-3 py-2" : "cursor-text px-3 py-2 hover:bg-muted/50"}
+                          title={locked ? undefined : "Double-click to edit"}
+                          onDoubleClick={() => {
+                            if (locked || saving || editing !== null) return;
+                            window.getSelection()?.removeAllRanges();
+                            setEditing(i);
+                            setText(l.text);
+                          }}
+                        >
+                          {l.text}
+                        </td>
                         <td className="w-10 px-1 py-1 text-right align-top">
                           <Button
                             size="icon-sm"

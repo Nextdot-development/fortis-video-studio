@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { isDefaultFrame, thumbnailFilter, thumbnailFrameOf, type ThumbnailFrame } from "./thumbnail-frame";
 import type { Framing } from "./settings";
 import { framingForFace, recordingFace } from "./bgcut-framing";
 import { doctorStoryPart, partCardClip, storyLongTimeline } from "./doctor-story";
@@ -15,7 +16,8 @@ import { fillWordGaps, hinglishSpans, transcribe, translateStretches, whisperAva
 import type { Plan } from "@/lib/plan/types";
 import { missingClips, withoutMissingClips } from "@/lib/plan/clips";
 import { withTitles } from "@/lib/plan/centre";
-import { hasShortText, isDoctorTells, isGuard, isPatientSpeaks } from "@/lib/edit-kinds";
+import { hasShortText, isAskExpert, isDoctorTells, isGuard, isPatientSpeaks } from "@/lib/edit-kinds";
+import { askSettings, QUESTION, questionSpan } from "./ask-expert";
 import { manifest } from "@/lib/brand/assets";
 import { hospitalName } from "@/lib/brand/hospitals";
 import { guardTimeline, type GuardSettings } from "./guard";
@@ -27,7 +29,7 @@ import { leakLayers } from "./leak";
 import { bgcutTimeline } from "./bgcut-timeline";
 import { jumpTimes } from "./transitions";
 import { matteAvailable, MATTE, type Matte } from "@/lib/media/matte";
-import { matteFromPieces, piecesFor, warmPieces, type MatteSource } from "@/lib/media/matte-pieces";
+import { matteFromPieces, piecesFor, warmPieces, whileRendering, type MatteSource } from "@/lib/media/matte-pieces";
 import { alignAvailable, alignWords } from "@/lib/media/align";
 import { transcribeNative } from "@/lib/media/native";
 import { languageName, spokenLanguageOf, type NativeLanguage } from "@/lib/subtitle-language";
@@ -43,7 +45,7 @@ import { blurFacesInFile, detectFaces, FACE, faceAvailable, makeFaceMask } from 
 import { plateLayer } from "./plate";
 import { FILM_MIN, framingChain, lutyuv, rateValue, withDefaults, type EditSettings } from "./settings";
 import { settleThanks } from "./thanks";
-import { buildTimeline, toRaw, type Format, type Segment, type Timeline } from "./timeline";
+import { buildTimeline, toOutput, toRaw, type Format, type Segment, type Timeline } from "./timeline";
 
 /** The intro circle's picture: this many pixels square (it is zoomed to 1270 in the film). */
 const CIRCLE = 1000;
@@ -433,9 +435,14 @@ async function kindTimeline(stored: Edit & { brolls: Broll[]; recording: Recordi
       poster: !!edit.thumbnail_path && insideStorage(edit.thumbnail_path) && existsSync(edit.thumbnail_path),
     });
   }
+  // Ask the Expert: the question's shot, as long as its voice needs (ask-expert.ts).
+  const plan = planned(edit);
+  const ask = isAskExpert(edit.kind) ? askSettings(edit.settings) : null;
+  const span = ask ? questionSpan(plan, ask.speech, common.duration || Infinity) : null;
   const timeline = buildTimeline({
     ...common,
-    plan: planned(edit),
+    plan,
+    question: span ? { span, voice: ask!.speech } : null,
     format: (edit.format ?? "long") as Format,
     plateAt: (edit.settings as { plate?: { from: number; to: number } | null } | null)?.plate ?? null,
     // Only what is already transcribed: rebuilding the timeline never waits for whisper.
@@ -444,6 +451,10 @@ async function kindTimeline(stored: Edit & { brolls: Broll[]; recording: Recordi
     textInShot: hasShortText(edit.kind),
   });
   if (edit.format === "short" && hasShortText(edit.kind) && (edit.settings as { textColours?: string } | null)?.textColours === "keywords") timeline.textColours = "keywords";
+  if (span && ask?.speech && span.to - span.from < ask.speech.to - ask.speech.from + QUESTION.lead)
+    timeline.warnings.unshift(`The question voice is longer than the recording before the answer, so its end is cut. Give the question row an earlier start.`);
+  if (ask && !ask.speech) timeline.warnings.unshift("No question voice yet: add it in the Sound tab. Until then the recording is heard under the question.");
+  if (ask && !plan.blocks.some((b) => b.voiceover) && plan.blocks.length) timeline.warnings.push("No row says “Voiceover to be used”, so the first row is taken as the question.");
   const repeated = edit.brolls.filter((b) => b.path && !distinct.includes(b)).map((b) => b.slide);
   if (repeated.length)
     timeline.warnings.push(`Slide ${repeated.join(", ")} uses the same clip as an earlier slide, so it is left out: no clip is shown twice.`);
@@ -508,11 +519,13 @@ async function bgcutPieces(o: {
   settings: EditSettings;
   work: string;
   onProgress?: (fraction: number, message?: string) => void;
+  /** A preview: only the b-roll in these seconds of the film (its own time) is cut out. */
+  window?: { start: number; end: number };
 }) {
   const { edit, timeline: t, fps } = o;
   const cards = t.myth?.cards ?? [];
   const final = (x: number, side: "start" | "end" = "start") => toFinal(cards, x, side);
-  const clips = edit.thumbnail_path && cards.length ? [await posterClip(edit.thumbnail_path, cards[0].length, fps)] : [];
+  const clips = edit.thumbnail_path && cards.length ? [await posterClip(edit.thumbnail_path, cards[0].length, fps, thumbnailFrameOf(edit.settings))] : [];
   if (!matteAvailable() && t.brolls.length) throw new Error("The background-removal model is missing (tools/rvm). Install it to render BG cut.");
   const rate = rateValue(fps);
   const mattes: Record<number, Matte> = {};
@@ -523,6 +536,7 @@ async function bgcutPieces(o: {
   const filmPieces = planPieces(spliced.segments, cardsAt, rate);
   const onGrid = gridTimeline(spliced, filmPieces, rate);
   for (const [i, b] of onGrid.brolls.entries()) {
+    if (o.window && (b.end <= o.window.start || b.start >= o.window.end)) continue;
     o.onProgress?.(0.03 + (0.02 * i) / t.brolls.length, `Cutting the doctor out of the background · b-roll ${i + 1} of ${t.brolls.length}`);
     // The kept parts under this b-roll, each read as the film reads it: from the same moment, the same number of frames.
     const f0 = Math.round(b.start * rate), f1 = Math.round(b.end * rate);
@@ -588,6 +602,7 @@ async function testimonialPieces(o: {
     frame += Math.round((s.to - s.from) * rate);
   }
   const faceMask = await makeFaceMask({
+    owner: o.rawPath,
     key: `${o.rawPath}|${JSON.stringify(t.segments)}|${JSON.stringify(o.settings.framing)}${t.format === "long" ? "|long" : ""}`,
     input: ["-t", (t.segments.at(-1)!.to + 0.5).toFixed(3), "-an", "-i", o.rawPath],
     chain,
@@ -626,7 +641,7 @@ export async function pieceFolder(id: string): Promise<string> {
 }
 
 /** Renders the film for an edit; returns the output path. */
-export async function renderEdit(id: string, onProgress?: (fraction: number, message?: string) => void): Promise<string> {
+export async function renderEdit(id: string, onProgress?: (fraction: number, message?: string) => void, preview?: PreviewAt): Promise<string> {
   await ensureBgcutFraming(id);
   const edit = await getEdit(id);
   if (!edit) throw new Error("Edit not found.");
@@ -649,7 +664,9 @@ export async function renderEdit(id: string, onProgress?: (fraction: number, mes
   await updateEdit(id, { timeline });
   const info: Probe = await probe(rec.path);
   const fps = fpsOf(info);
-  const work = path.join(await dir("tmp"), `render-${id}`);
+  const work = path.join(await dir("tmp"), `${preview ? "preview" : "render"}-${id}`);
+  // A preview: PREVIEW seconds round the moment asked for, in the film's own time (Myth vs Fact: cards included).
+  const window = preview ? previewWindow(timeline, preview) : undefined;
   await rm(work, { recursive: true, force: true });
 
   onProgress?.(0.03, "Drawing the name plate");
@@ -666,7 +683,7 @@ export async function renderEdit(id: string, onProgress?: (fraction: number, mes
   let bgcut: Parameters<typeof renderFilm>[0]["bgcut"];
   if (edit.kind === "bg-cut") {
     onProgress?.(0.03, "Cutting the doctor out of the background");
-    const r = await bgcutPieces({ edit, timeline, rawPath: rec.path, fps, settings, work, onProgress });
+    const r = await bgcutPieces({ edit, timeline, rawPath: rec.path, fps, settings, work, onProgress, window });
     myth = r.myth;
     bgcut = r.bgcut;
     layers.push(...r.layers);
@@ -721,7 +738,11 @@ export async function renderEdit(id: string, onProgress?: (fraction: number, mes
     const part = edit.kind === "testimonial-doctor" ? doctorStoryPart(edit.settings) : null;
     doctorStory = { partCard: part ? await partCardClip({ hospital: edit.hospital, part, fps, dir: path.join(await dir("tmp"), "part-cards") }) : null };
   }
-  const out = await newPath("films", `${id}.mp4`);
+  // Ask the Expert: the recording of the question read aloud.
+  const asked = isAskExpert(edit.kind) ? askSettings(edit.settings).voice : null;
+  const askVoice = asked && insideStorage(asked) && existsSync(asked) ? { voice: asked } : null;
+  const out = preview ? path.join(await dir("tmp"), "previews", `${id}.mp4`) : await newPath("films", `${id}.mp4`);
+  if (preview) await mkdir(path.dirname(out), { recursive: true });
   // Made once per recording and kept, so later renders start straight away.
   if (settings.sound.denoise && !guard) {
     onProgress?.(0.04, "Cleaning the voice");
@@ -730,19 +751,51 @@ export async function renderEdit(id: string, onProgress?: (fraction: number, mes
   onProgress?.(0.05, "Rendering");
   await renderFilm({
     raw: rec.path, probe: info, analysis, timeline, hospital: edit.hospital, brolls,
-    settings, workDir: work, out, extraLayers: layers, myth, bgcut, testimonial, doctorStory,
+    settings, workDir: work, out, extraLayers: layers, myth, bgcut, testimonial, doctorStory, question: askVoice,
     // Kept between renders, so the next one makes again only what changed.
     pieceDir: await pieceFolder(id),
-    thumbnail: edit.thumbnail_path && insideStorage(edit.thumbnail_path) && existsSync(edit.thumbnail_path) ? edit.thumbnail_path : null,
+    thumbnail: edit.thumbnail_path && insideStorage(edit.thumbnail_path) && existsSync(edit.thumbnail_path) ? await framedThumbnail(edit.thumbnail_path, timeline.format, thumbnailFrameOf(edit.settings), work) : null,
     onProgress: (f) => onProgress?.(0.05 + f * 0.95, "Rendering"),
+    ...(window ? { window } : {}),
   });
   if (!process.env.KEEP_RENDER_WORK) await rm(work, { recursive: true, force: true });
+  if (preview) return out;
   await stat(out);
   // Every film must be 1080 pixels or more on its short side and 30 fps or more; check the file itself.
   const made = await probe(out);
   const side = Math.min(made.width, made.height);
   if (side < FILM_MIN.side || made.fps < FILM_MIN.fps - 0.01)
     throw new Error(`The film came out at ${made.width}×${made.height}, ${Math.round(made.fps * 100) / 100} fps; it must be at least ${FILM_MIN.side}p and ${FILM_MIN.fps} fps.`);
+  return out;
+}
+
+import type { PreviewAt } from "@/lib/preview";
+export type { PreviewAt };
+/** How long a preview is, and how much of it comes before the moment asked for (seconds). */
+export const PREVIEW = { length: 6, before: 2 };
+
+/** The seconds of the film (its own time, cards included) a preview shows. */
+export function previewWindow(t: Timeline, at: PreviewAt): { start: number; end: number; moment: number } {
+  const cards = t.myth?.cards ?? [];
+  const total = t.duration + cards.reduce((s, c) => s + c.length, 0);
+  const film = at.film ?? (at.raw !== undefined ? toFinal(cards, toOutput(t.segments, at.raw)) : 0);
+  const start = Math.max(0, Math.min(film - PREVIEW.before, total - PREVIEW.length + 2));
+  // The still shown: the moment asked for, a little after it when it is where something starts (a panel's text has
+  // slid in by then).
+  const moment = Math.min(start + PREVIEW.length - 0.1, at.film ?? film + 0.6);
+  return { start, end: start + PREVIEW.length, moment };
+}
+
+/**
+ * The film's cover picture: the thumbnail as it is, or, when it was adjusted, framed to the film's shape as chosen
+ * (Shorts 1080 × 1920, long videos 1920 × 1080).
+ */
+async function framedThumbnail(image: string, format: Format, frame: ThumbnailFrame, work: string): Promise<string> {
+  if (isDefaultFrame(frame)) return image;
+  const { w, h } = format === "long" ? { w: 1920, h: 1080 } : { w: 1080, h: 1920 };
+  await mkdir(work, { recursive: true });
+  const out = path.join(work, "cover.jpg");
+  await ffmpeg(["-v", "error", "-y", "-i", image, "-vf", thumbnailFilter(frame, w, h), "-frames:v", "1", "-q:v", "2", out]);
   return out;
 }
 
@@ -757,12 +810,15 @@ export async function startRender(id: string): Promise<{ done: Promise<void> }> 
   let last = 0;
   const done = runJob(job, async (report) => {
     try {
-      const out = await renderEdit(id, (p, m) => {
+      // A preview being made uses the same saved pieces of the film: the render waits for it.
+      await (await import("@/lib/preview")).previewIdle(id);
+      // The background cut-out of other edits waits until this film is made.
+      const out = await whileRendering(() => renderEdit(id, (p, m) => {
         report(p, m);
         if (Date.now() - last < 500) return;
         last = Date.now();
         writes = writes.then(() => updateEdit(id, { progress: p, message: m ?? null })).catch(() => {});
-      });
+      }));
       await writes;
       const old = edit.film_path;
       await updateEdit(id, { status: "done", progress: 1, message: null, film_path: out, film_downloaded_at: null });

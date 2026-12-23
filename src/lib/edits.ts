@@ -7,6 +7,8 @@ import type { EditKind } from "@/lib/edit-kinds";
 import type { Word } from "@/lib/media/transcribe";
 import type { NativeLanguage } from "@/lib/subtitle-language";
 import { dir, insideStorage } from "@/lib/storage";
+import { dropCachesOf } from "@/lib/media/cache-owner";
+import { cleanVoiceFile } from "@/lib/media/voice";
 
 export type EditStatus = "draft" | "preparing" | "review" | "rendering" | "done" | "failed";
 
@@ -171,12 +173,24 @@ const removeFile = async (p: string | null) => {
  * Deletes a raw recording once no edit uses it any more (its last edit was deleted). Nothing else deletes
  * raw recordings: downloading a film keeps them. Returns true when the file was deleted.
  */
+/** Deletes what the studio worked out from a recording that is going: see releaseRecording. */
+export async function forgetRecording(rec: Pick<Recording, "id" | "path">): Promise<void> {
+  if (!rec.path) return;
+  await dropCachesOf(rec.path);
+  const voice = await cleanVoiceFile(rec.path);
+  if (voice) await rm(voice, { force: true });
+  const tmp = await dir("tmp");
+  for (const w of [`whisper-${rec.id}`, `whisper-gaps-${rec.id}`, `hinglish-${rec.id}`, `native-${rec.id}`]) await rm(path.join(tmp, w), { recursive: true, force: true });
+}
+
 export async function releaseRecording(recordingId: string): Promise<boolean> {
   const d = await db();
   const [{ users }] = await d.query<{ users: number }>("select count(*)::int as users from edits where recording_id = $1", [recordingId]);
   if (users > 0) return false;
   const [rec] = await d.query<Recording>("select * from recordings where id = $1 and deleted_at is null", [recordingId]);
   if (!rec) return false;
+  // Everything worked out from it: cut-outs, face masks, its cleaned voice and transcription work files.
+  await forgetRecording(rec);
   await removeFile(rec.path);
   // Its kept parts too (each once; a one-part recording is its own part).
   // (A part another recording is still made of, after its parts were rearranged, stays.)
@@ -200,15 +214,24 @@ export async function markFilmDownloaded(id: string): Promise<void> {
 export async function deleteEdit(id: string): Promise<void> {
   const edit = await getEdit(id);
   if (!edit) return;
-  for (const b of edit.brolls) await removeFile(b.path);
+  for (const b of edit.brolls) {
+    await dropCachesOf(b.path);
+    await removeFile(b.path);
+  }
   await removeFile(edit.film_path);
   await removeFile(edit.thumbnail_path);
   // Myth vs Fact: the questions read aloud and the doctor's photo.
   const myth = (edit.settings as { myth?: { voice?: string | null; photo?: string | null } }).myth;
   await removeFile(myth?.voice ?? null);
   await removeFile(myth?.photo ?? null);
+  // Ask the Expert: the question read aloud.
+  await removeFile((edit.settings as { question?: { voice?: string | null } }).question?.voice ?? null);
   // The film's pieces kept for quicker renders.
-  await rm(path.join(await dir("tmp"), "render-pieces", id), { recursive: true, force: true });
+  const tmp = await dir("tmp");
+  await rm(path.join(tmp, "render-pieces", id), { recursive: true, force: true });
+  // Its preview clip and any render or preview left half done.
+  await rm(path.join(tmp, "previews", `${id}.mp4`), { force: true });
+  for (const w of [`render-${id}`, `preview-${id}`]) await rm(path.join(tmp, w), { recursive: true, force: true });
   await (await db()).query("delete from edits where id = $1", [id]);
   if (edit.recording_id) await releaseRecording(edit.recording_id);
 }

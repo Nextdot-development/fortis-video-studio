@@ -4,6 +4,7 @@ import { getEdit } from "@/lib/edits";
 import { rebuildTimeline } from "@/lib/render";
 import { DEFAULT_BROLL_FRAME, readBrollAt, type BrollFrame } from "@/lib/render/settings";
 import { insideStorage } from "@/lib/storage";
+import { dropCachesOf } from "@/lib/media/cache-owner";
 
 type Ctx = RouteContext<"/api/edits/[id]/brolls/[slide]">;
 
@@ -41,7 +42,11 @@ export async function PATCH(req: Request, ctx: Ctx) {
 export async function DELETE(_req: Request, ctx: Ctx) {
   const { id, slide } = await ctx.params;
   const [row] = await (await db()).query<{ path: string | null }>("delete from brolls where edit_id = $1 and slide = $2 returning path", [id, Number(slide)]);
-  if (row?.path && insideStorage(row.path)) await unlink(row.path).catch(() => {});
+  if (row?.path && insideStorage(row.path)) {
+    // Its face-blurred copy and masks go with it.
+    await dropCachesOf(row.path);
+    await unlink(row.path).catch(() => {});
+  }
   await rebuildTimeline(id);
   return Response.json({ edit: await getEdit(id) });
 }

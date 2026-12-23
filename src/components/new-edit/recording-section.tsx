@@ -54,7 +54,7 @@ export function RecordingSection({ mode, onMode, uploads, drive, suggestedLink, 
             accept="video/*,.mp4,.mov,.mxf,.mts"
             multiple
             label="Drop the recording here (or several parts), or click to browse"
-            hint="MP4 or MOV · several parts are joined in order"
+            hint="MP4 or MOV"
             onFiles={(files) => uploads.add(files)}
           />
           <UploadList items={uploads.items} onRemove={uploads.remove} onMove={uploads.move} />

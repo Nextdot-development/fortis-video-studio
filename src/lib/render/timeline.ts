@@ -1,6 +1,6 @@
 import type { Pause } from "@/lib/media/audio";
 import type { Word } from "@/lib/media/transcribe";
-import { alignHeadings, alignSpan, alignStart } from "./align";
+import { alignHeadings, alignSpan, alignStart, weakHeading } from "./align";
 import { spokenSlots, SPOKEN_MIN, type SpokenSlot } from "./spoken-brolls";
 import { lastThanks, settleThanks } from "./thanks";
 import { applyTidy, findTidyCuts, possibleRetakes, settleWords, type OtherStretch } from "./tidy";
@@ -10,6 +10,8 @@ import type { GuardClip } from "./guard";
 import type { Zoom } from "./zooms";
 import { slideTimes } from "./transitions";
 import type { Caption, MythCard } from "./myth";
+
+import type { QuestionSpan, QuestionVoice } from "./ask-expert";
 
 export type Format = "short" | "long";
 
@@ -26,6 +28,8 @@ export type Panel = {
   bullets: string[];
   /** Text size as a share of the house size; absent = 100 %. */
   size?: number;
+  /** Shorts: the word (from 0) the second line starts from, chosen by the editor; absent = automatic. */
+  breakAt?: number;
 };
 
 /**
@@ -72,6 +76,11 @@ export type Timeline = {
   zooms?: Zoom[];
   /** BG cut: word-by-word captions (bgcut.ts). */
   phrases?: CaptionPhrase[];
+  /**
+   * Ask the Expert (ask-expert.ts): the question's shot (film seconds), where the doctor is not heard and the question
+   * voice plays its speech (`voice`, seconds of its file; absent: no voice yet, the recording is heard).
+   */
+  question?: { start: number; end: number; voice?: { from: number; to: number } };
 };
 
 export const MIN_BROLL = 2;
@@ -393,16 +402,23 @@ function brollSlots(plan: Plan, words: Word[] | null | undefined, headingAt: ({ 
   if (!headingAt) return slots;
   plan.blocks.forEach((b, i) => {
     const h = headingAt[i];
-    if (!h || h.end === undefined) return;
+    if (!h) return;
     // Not a slide already timed to its own word (its label, or an item the line lists: "Obesity, Diabetes and Heart").
     // (A whole heading taken as a one-item list is not such a word: the heading's own time is better.)
+    // Nor is one of the things a row lists its only picture's word: "Stones And Infections Can Cause Bleeding" with one
+    // slide shows it with the row, not at "infection" (2026-12-21; the text went with it, 2 s late).
     const ownWord = (n: number) => {
+      if (b.slides.length < 2) return false;
       const cue = slots.get(n)?.cue;
       return !!cue && cue.trim().toLowerCase() !== b.text.trim().toLowerCase();
     };
     const untimed = b.slides.filter((s) => s.from === null && !s.label && !ownWord(s.number));
     // As long as its text: until the point has been said, and at least the time to read the heading.
-    const part = (Math.max(h.end + HEADING_HOLD, h.at + readTime(b.text)) - h.at) / Math.max(1, untimed.length);
+    // A heading only placed by its neighbours: its picture comes with its text all the same (2026-12-21), for its planned
+    // length, until the next heading.
+    const next = headingAt.slice(i + 1).find((x) => x)?.at ?? Infinity;
+    const said = h.end !== undefined ? h.end + HEADING_HOLD : Math.min(next, h.at + Math.max(3, (b.to ?? b.from) - b.from));
+    const part = (Math.max(said, h.at + readTime(b.text)) - h.at) / Math.max(1, untimed.length);
     untimed.forEach((s, k) => slots.set(s.number, { from: h.at + k * part, to: h.at + (k + 1) * part, cue: null }));
   });
   return slots;
@@ -447,6 +463,13 @@ export function headingTimes(plan: Plan, words: Word[]): ({ at: number; end?: nu
     const hi = after ? after.at - 0.5 : Infinity;
     if (afterBefore !== undefined && afterBefore <= hi) lo = Math.max(lo, afterBefore);
     let at = lo <= hi ? Math.min(hi, Math.max(lo, planned + drift)) : planned;
+    // By the few of its words that are said there, when any is; else by the guess alone.
+    const weak = weakHeading(words, plan.blocks[i].text, planned + drift, Math.max(saidBefore, prevAt + 0.5, 0), hi);
+    if (weak !== null) {
+      out[i] = weak;
+      prevAt = weak.at;
+      return;
+    }
     // At the start of the phrase it falls in or the next (2026-12-18: "Avoid Screens Before Bedtime", guessed 1.7 s
     // early in "get involved in a hobby", belongs with "Number two, stop using your mobile phone").
     const next = phraseStarts.find((t) => t >= at - 0.15);
@@ -608,21 +631,30 @@ export function buildTimeline(input: {
   alignHeadings?: boolean;
   /** Normal Shorts: each text in one shot, going with it at the cut (textInOneShot). */
   textInShot?: boolean;
+  /** Ask the Expert: the question's shot, kept whole, and the voice that reads it (ask-expert.ts). */
+  question?: { span: QuestionSpan; voice: QuestionVoice | null } | null;
 }): Timeline {
   const { format } = input;
   if (input.words?.length) input = { ...input, words: settleWords(input.words, input.pauses) };
   const plan = fillEnds(input.plan, input.words, input.duration);
   const ctx: Ctx = { pauses: input.pauses, duration: input.duration, warnings: [] };
+  const q = input.question?.span ?? null;
   // Saved cuts keep their small gaps: a tidy cut of a filler can be a fifth of a second.
   let segments = input.segments?.length ? mergeSegments(input.segments, 0.05) : keptSegments(withBounds(plan, input.words, input.endsFromWords ?? format === "long", speechBounds(ctx)), ctx);
   // Cuts chosen by hand already include (or deliberately restore) the tidy cuts.
   if (!input.segments?.length && input.tidy !== false && input.words?.length)
-    segments = applyTidy(segments, findTidyCuts(input.words, input.pauses, segments, { extraFillers: input.extraFillers, tightPauses: input.tightPauses, others: input.others }));
+    segments = applyTidy(
+      segments,
+      // Nothing is cut inside the question's shot: the voice plays over all of it.
+      findTidyCuts(input.words, input.pauses, segments, { extraFillers: input.extraFillers, tightPauses: input.tightPauses, others: input.others }).filter(
+        (c) => !q || c.to <= q.from || c.from >= q.to,
+      ),
+    );
   // "Can I start?" at the beginning is not part of the video: up to the end of that sentence is cut. Not over cuts
   // made by hand.
   if (!input.segments?.length && input.words?.length) {
     const start = openingCue(input.words, segments);
-    if (start !== null) {
+    if (start !== null && !(q && start > q.from)) {
       const begun = segments.flatMap((s) => (s.to <= start ? [] : [{ ...s, from: Math.max(s.from, start) }])).filter((s) => s.to - s.from > 0.05);
       if (begun.length) segments = begun;
     }
@@ -648,6 +680,7 @@ export function buildTimeline(input: {
     else ctx.warnings.push(`Nothing of the recording is between the start (${fmt(from)}) and the end${Number.isFinite(to) ? ` (${fmt(to)})` : ""}: check them.`);
   }
   segments = endWithSpeech(segments, input.words, ctx.pauses);
+  if (q) segments = withQuestion(segments, q, ctx, input.plan.blocks.slice(0, q.block).some((b) => b.from < q.from));
   // Two finished sentences that open alike: never cut automatically, listed for the editor to decide.
   if (input.words?.length)
     for (const r of possibleRetakes(input.words, segments))
@@ -716,10 +749,13 @@ export function buildTimeline(input: {
     if (b.titleCard) {
       titleCards.push({ block: w.block, text: b.titleCard, keywords: b.keywords, slide: b.slides[0]?.number ?? null, start: w.start, end: Math.max(w.end, w.start + 4) });
     } else if (b.text || b.bullets.length) {
-      panels.push({ block: w.block, start: w.start, end: w.end, text: b.text, keywords: b.keywords, bullets: b.bullets, ...(b.size && b.size !== 1 ? { size: b.size } : {}) });
+      panels.push({ block: w.block, start: w.start, end: w.end, text: b.text, keywords: b.keywords, bullets: b.bullets, ...(b.size && b.size !== 1 ? { size: b.size } : {}), ...(b.breakAt ? { breakAt: b.breakAt } : {}) });
     }
   });
 
+  // Ask the Expert: the question is on screen for exactly its shot; the next text waits for it.
+  const qShot = q ? { start: round(out(q.from)), end: round(out(q.to)) } : null;
+  if (q && qShot) fitQuestionText(q.block, qShot, panels, windows);
   const titleSlides = new Set(titleCards.map((t) => t.slide));
   const lengths = input.brollLength ?? {};
   const brolls: BrollWindow[] = coverShortDoctorShots(
@@ -733,6 +769,8 @@ export function buildTimeline(input: {
         ? platePlacedByHand(input.plateAt, out, format, total)
         : placePlate(plan, format, panels, brolls, titleCards, windows, total, ctx);
   if (!plate && input.plate !== false) ctx.warnings.push("No free moment for the name plate.");
+  // Nor the name plate or b-roll over the question: the doctor is seen listening.
+  if (qShot) clearQuestion(qShot, brolls, input.plateAt ? null : plate, total);
   // The plate stays where the samples put it; Shorts text that would sit under it waits until it closes.
   if (plate && format === "short") makeRoomForPlate(plate, panels, total, !!input.plateAt);
   // Long videos: no subtitles while the plate is up (the long sample's intro has none either).
@@ -759,6 +797,8 @@ export function buildTimeline(input: {
   }
   // The doctor is on screen while the name plate is: b-roll gives way to it.
   if (plate) brollsAroundPlate(plate, brolls, ctx);
+  // Shorts: the b-roll that comes in as the plate closes stays as long as its text needs to be read.
+  if (plate && format === "short") brollReadAfterPlate(plate, panels, brolls, lengths, total);
   brollToTheEnd(brolls, [total], plate);
   if (format === "short") cutsToText(panels, brolls, plate, lengths);
   if (format === "short" && input.textInShot) textInOneShot(panels, brolls, plate, total);
@@ -772,7 +812,48 @@ export function buildTimeline(input: {
     plate: plate && roundTimes(plate),
     warnings: ctx.warnings,
     ...(format === "short" && input.textInShot ? { textInShot: true } : {}),
+    ...(qShot ? { question: { ...qShot, ...(input.question?.voice ? { voice: input.question.voice } : {}) } } : {}),
   };
+}
+
+/**
+ * Ask the Expert: the question's shot kept whole, the recording between it and the answer left out, and nothing before
+ * it unless rows come before the question (`before`).
+ */
+function withQuestion(segments: Segment[], q: QuestionSpan, ctx: Ctx, before: boolean): Segment[] {
+  const answer = Math.max(q.to, snapIn(ctx, q.answer, undefined, [0.8]));
+  let keep = answer > q.to + 0.05 ? subtract(segments, { from: q.to, to: answer }) : segments;
+  if (!before) keep = keep.flatMap((s) => (s.to <= q.from ? [] : [{ ...s, from: Math.max(s.from, q.from) }]));
+  // The shot itself: whatever else was cut, all of it stays (joined to what touches it).
+  keep = [...subtract(keep, { from: q.from, to: q.to }), { from: q.from, to: q.to }].sort((a, b) => a.from - b.from);
+  return mergeSegments(keep.filter((s) => s.to - s.from > 0.05), 0.001);
+}
+
+function fitQuestionText(block: number, shot: { start: number; end: number }, panels: Panel[], windows: { block: number; start: number; end: number }[]) {
+  for (const list of [panels, windows] as { block: number; start: number; end: number }[][]) {
+    const own = list.find((p) => p.block === block);
+    if (own) Object.assign(own, { start: shot.start, end: Math.max(shot.start, shot.end - 0.05) });
+    for (let i = list.length - 1; i >= 0; i--) {
+      const p = list[i];
+      if (p === own || p.end <= shot.start || p.start >= shot.end) continue;
+      if (p.end - shot.end < MIN_PANEL) list.splice(i, 1);
+      else p.start = shot.end;
+    }
+  }
+}
+
+function clearQuestion(shot: { start: number; end: number }, brolls: BrollWindow[], plate: { start: number; end: number } | null, total: number) {
+  for (let i = brolls.length - 1; i >= 0; i--) {
+    const b = brolls[i];
+    if (b.end <= shot.start || b.start >= shot.end) continue;
+    if (b.end - shot.end < SHARED_MIN) brolls.splice(i, 1);
+    else b.start = shot.end;
+  }
+  if (plate && plate.start < shot.end && plate.end > shot.start) {
+    const length = plate.end - plate.start;
+    plate.start = Math.min(shot.end + 0.3, Math.max(shot.end, total - length));
+    plate.end = Math.min(total, plate.start + length);
+  }
 }
 
 /** A cut this soon after a text has come in is moved to it (seconds). */
@@ -1257,8 +1338,27 @@ function makeRoomForPlate(plate: { start: number; end: number; pace?: number }, 
       p.end = plate.start - 0.05;
       return;
     }
-    const next = panels[i + 1];
     const start = plate.end + 0.05;
+    // Long enough to read (2026-12-22: "Transfusions Support Patients During Engraftment" had 1.2 s after the plate and
+    // could not be read); the text after it moves along as far as it must, each still up for its own reading time
+    // (same Short: "What Happens Before Stem Cell Infusion?" was pushed down to 1.8 s by that fix).
+    // Only when all of that still fits before the end; else as before: at least MIN_TEXT_AFTER_PLATE.
+    const moved: { n: Panel; start: number; end: number }[] = [];
+    let at = Math.max(p.end, start + readTime(p.text)) + 0.05;
+    for (let j = i + 1; j < panels.length && panels[j].start < at; j++) {
+      const n = panels[j];
+      const s = at;
+      const e = Math.max(n.end, s + readTime(n.text));
+      moved.push({ n, start: s, end: e });
+      at = e + 0.05;
+    }
+    if (at - 0.05 <= total + 0.01) {
+      p.start = start;
+      p.end = Math.min(total, Math.max(p.end, start + readTime(p.text)));
+      for (const m of moved) Object.assign(m.n, { start: m.start, end: Math.min(total, m.end) });
+      return;
+    }
+    const next = panels[i + 1];
     const end = Math.max(p.end, Math.min(start + MIN_TEXT_AFTER_PLATE, next ? next.start - 0.05 : total));
     // Text with no room after the plate is trimmed or left out by clearPlate.
     if (end - start >= 0.3) {
@@ -1266,6 +1366,33 @@ function makeRoomForPlate(plate: { start: number; end: number; pace?: number }, 
       p.end = end;
     }
   });
+}
+
+/**
+ * The b-roll that starts as the plate closes, with the text that waited for the plate: long enough to read that text
+ * (2026-12-22, Ask the Expert: slide 1 was left 1.9 s); the b-roll after it moves along as far as it must, each keeping
+ * its own length. Never longer than a video clip.
+ */
+function brollReadAfterPlate(plate: { end: number }, panels: Panel[], brolls: BrollWindow[], lengths: Record<number, number>, total: number) {
+  const list = [...brolls].sort((a, b) => a.start - b.start);
+  const i = list.findIndex((b) => !b.byHand && b.start >= plate.end - 0.01 && b.start <= plate.end + 0.3);
+  if (i < 0) return;
+  const b = list[i];
+  const text = panels.find((p) => p.start >= b.start - 0.1 && p.start < b.end);
+  if (!text) return;
+  const end = Math.min(total, b.start + (lengths[b.slide] ?? Infinity), Math.max(b.end, b.start + readTime(text.text)));
+  if (end <= b.end) return;
+  b.end = end;
+  for (let j = i + 1, at = end; j < list.length && list[j].start < at && !list[j].byHand; j++) {
+    const n = list[j];
+    const length = n.end - n.start;
+    n.start = at;
+    // Its own text, moved along by makeRoomForPlate, is read before the cut (a Short's text stays in one shot).
+    const own = panels.find((p) => p.start >= n.start - 0.1 && p.start <= n.start + 0.3);
+    const keep = Math.max(Math.min(length, MIN_BROLL), own ? readTime(own.text) : 0);
+    n.end = Math.min(total, n.start + (lengths[n.slide] ?? Infinity), Math.max(n.end, n.start + keep));
+    at = n.end;
+  }
 }
 
 const round = (n: number) => Math.round(n * 1000) / 1000;

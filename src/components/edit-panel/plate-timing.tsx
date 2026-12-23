@@ -16,9 +16,6 @@ type Props = {
   onChange: (at: PlateAt | null) => void;
   /** What is being timed, for the field labels ("Name plate", "Slide 2 b-roll"). */
   name?: string;
-  /** Help under the control, for automatic and for hand-set times. */
-  autoHelp?: string;
-  handHelp?: string;
   /** Times to start from when there is no automatic placement (else "Set times" is unavailable). */
   suggested?: PlateAt | null;
   /** Shown instead of the times when there is no automatic placement. */
@@ -31,8 +28,6 @@ export function PlateTiming({
   automatic,
   onChange,
   name = "Name plate",
-  autoHelp = "Placed where no text or b-roll is on screen, at or after the “dr intro” row.",
-  handHelp = "Times in the raw recording, like the planning document. Text that would sit under the plate waits until it closes; a short span plays the plate’s opening and closing faster.",
   suggested = null,
   autoEmpty = "Worked out when the recording is ready.",
 }: Props) {
@@ -73,7 +68,6 @@ export function PlateTiming({
           <span className="text-13 text-muted-foreground tabular-nums">{automatic ? range(automatic) : autoEmpty}</span>
         )}
       </div>
-      <p className="text-13 text-muted-foreground">{at ? handHelp : autoHelp}</p>
     </div>
   );
 }

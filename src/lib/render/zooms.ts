@@ -10,8 +10,13 @@ export const ZOOM = {
   anchor: { x: 0.5, y: 0.45 },
   push: { min: 3, max: 7 },
   hold: { min: 1.8, want: 2.8, max: 3.6 },
-  /** From one zoom's end to the next one's start, and kept clear before the film's end (seconds). */
-  apart: 4, clear: 2,
+  /**
+   * From one zoom's end to the next one's start, and kept clear before the film's end (seconds). 10 s apart since
+   * 2026-12-22 (the user: too much zooming in and out; it had been 4 s, a zoom every 10 s of the film).
+   */
+  apart: 10, clear: 2,
+  /** Kept clear of a cut in the speech: none inside a zoom, nor this soon before it starts (seconds). */
+  cutClear: 0.5,
 } as const;
 
 /** A zoom in the film (seconds). `push`: grows from 100 % to full size over its length; else full size throughout. */
@@ -22,9 +27,10 @@ const round = (n: number) => Math.round(n * 1000) / 1000;
 
 /**
  * Where the doctor is zoomed in on. `words`: what is said, in the film's seconds. Each zoom starts as a sentence (else a
- * phrase) does, or as a b-roll leaves, and ends with one.
+ * phrase) does, or as a b-roll leaves, and ends with one. `cuts`: where the speech jumps (film seconds): a zoom never
+ * has one inside it (2026-12-22: one at 0:32 had two, and jerked), nor starts just after one.
  */
-export function placeZooms(words: Said[], brolls: { start: number; end: number }[], total: number): Zoom[] {
+export function placeZooms(words: Said[], brolls: { start: number; end: number }[], total: number, cuts: number[] = []): Zoom[] {
   const Z = ZOOM;
   const zooms: Zoom[] = [];
   // The joins between phrases, and how good a place each is: a full stop best, then a comma or a pause.
@@ -35,7 +41,11 @@ export function placeZooms(words: Said[], brolls: { start: number; end: number }
   });
   const covers = [...brolls].sort((a, b) => a.start - b.start);
   /** How long the doctor is alone on screen from `t`. */
-  const alone = (t: number) => (covers.some((b) => b.start < t - 0.01 && b.end > t + 0.01) ? 0 : Math.min(total, ...covers.filter((b) => b.end > t + 0.01).map((b) => b.start)) - t);
+  const alone = (t: number) => {
+    if (covers.some((b) => b.start < t - 0.01 && b.end > t + 0.01) || cuts.some((c) => c > t - Z.cutClear && c <= t + 0.01)) return 0;
+    // Up to the next b-roll or cut in the speech.
+    return Math.min(total, ...covers.filter((b) => b.end > t + 0.01).map((b) => b.start), ...cuts.filter((c) => c > t + 0.01)) - t;
+  };
   /** The best join to leave on between `from` and `to` (near `want`), else null. */
   const leave = (from: number, to: number, want: number) =>
     joins.filter((j) => j.end >= from && j.end <= to).sort((a, b) => Math.abs(a.end - want) - a.weight * 0.6 - (Math.abs(b.end - want) - b.weight * 0.6))[0] ?? null;

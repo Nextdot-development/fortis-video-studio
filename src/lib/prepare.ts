@@ -8,6 +8,7 @@ import { createJob, runJob, type Job, type Report } from "@/lib/jobs";
 import { downloadDriveFile, resolveDriveLink } from "@/lib/media/drive";
 import { joinParts } from "@/lib/media/join";
 import { formatOf, probe } from "@/lib/media/probe";
+import { silences } from "@/lib/media/audio";
 import { editKind, isGuard, type EditKind } from "@/lib/edit-kinds";
 import { cleanGuard } from "@/lib/render/guard";
 import type { MythQuestion } from "@/lib/render/myth";
@@ -37,6 +38,8 @@ export type NewEdit = {
   range?: { start: number | null; end: number | null } | null;
   /** Myth vs Fact: the myths (one per question card), the recording of them read aloud, and the doctor's photo. */
   myth?: { questions: string[]; voice?: FileRef | null; photo?: FileRef | null; subtitles?: boolean; introClip?: boolean } | null;
+  /** Ask the Expert: the recording of the question read aloud. */
+  question?: { voice?: FileRef | null } | null;
   /** Guard of Honour: the lines of tribute, in order; left out: the sample's, with the hospital's name. */
   guard?: { lines: string[] } | null;
   /** A planning document link that could not be read for want of the internet: read once it is back. */
@@ -258,6 +261,8 @@ export async function prepareBroll(editId: string, slide: number, ref: FileRef, 
   await rename(file.path, dest);
   const info = await probe(dest).catch(() => null);
   const photo = PHOTO.test(file.name) || !info?.video || info.duration < 0.1 || info.video.codec === "mjpeg";
+  const { db } = await import("@/lib/db");
+  const [old] = await (await db()).query<{ path: string | null }>("select path from brolls where edit_id = $1 and slide = $2", [editId, slide]);
   await upsertBroll({
     edit_id: editId,
     slide,
@@ -269,6 +274,15 @@ export async function prepareBroll(editId: string, slide: number, ref: FileRef, 
     width: info?.width ?? null,
     height: info?.height ?? null,
   });
+  // Replaced: the old video goes (and what was made from it), unless another b-roll is the same file.
+  if (old?.path && old.path !== dest && insideStorage(old.path)) {
+    const [{ n }] = await (await db()).query<{ n: number }>("select count(*)::int as n from brolls where path = $1", [old.path]);
+    if (!n) {
+      const { dropCachesOf } = await import("@/lib/media/cache-owner");
+      await dropCachesOf(old.path);
+      await unlink(old.path).catch(() => {});
+    }
+  }
 }
 
 /** Image formats a thumbnail may be (what FFmpeg reads as a single picture). */
@@ -312,6 +326,43 @@ export async function setMythFile(editId: string, which: "voice" | "photo", ref:
   }
   await updateEdit(editId, { settings: { ...edit.settings, myth: { ...myth, [which]: dest } } });
   if (before && before !== dest && insideStorage(before)) await unlink(before).catch(() => {});
+}
+
+/**
+ * Ask the Expert: the question read aloud (a sound file). Kept with where its speech starts and ends, so the question's
+ * shot is as long as it needs (ask-expert.ts). Replaces an earlier one; `ref` null removes it. The timeline is rebuilt
+ * by the caller.
+ */
+export async function setQuestionVoice(editId: string, ref: FileRef | null, wait = false) {
+  const edit = await getEdit(editId);
+  if (!edit) throw new Error("Edit not found.");
+  const before = (edit.settings as { question?: { voice?: string | null } }).question?.voice ?? null;
+  let question: { voice: string; from: number; to: number } | null = null;
+  if (ref) {
+    const [file] = await fetchAll([ref], () => {}, wait);
+    const info = await probe(file.path).catch(() => null);
+    if (!info?.audio || info.duration <= 0.5) {
+      await unlink(file.path).catch(() => {});
+      throw new Error("The question voice must be a sound file (MP3, WAV or M4A).");
+    }
+    // Its speech: the silence before and after it left out.
+    const quiet = await silences(file.path, -45, 0.1);
+    const from = quiet[0]?.start === 0 ? quiet[0].end : 0;
+    const last = quiet.at(-1);
+    const to = last && last.end >= info.duration - 0.05 && last.start > from ? last.start : info.duration;
+    if (to - from < 0.3) {
+      await unlink(file.path).catch(() => {});
+      throw new Error("No speech was found in the question voice.");
+    }
+    const dest = await newPath("myth", file.name || ".mp3");
+    await rename(file.path, dest);
+    question = { voice: dest, from: Math.round(from * 1000) / 1000, to: Math.round(to * 1000) / 1000 };
+  }
+  const settings = { ...edit.settings } as Record<string, unknown>;
+  if (question) settings.question = question;
+  else delete settings.question;
+  await updateEdit(editId, { settings });
+  if (before && before !== question?.voice && insideStorage(before)) await unlink(before).catch(() => {});
 }
 
 /** Removes the edit's thumbnail (it is optional). */
@@ -411,6 +462,10 @@ function prepareNew(edit: Edit, input: NewEdit, job: Job): Promise<void> {
         if (!ref) continue;
         progress(0.95, which === "voice" ? "Question voice" : "Doctor's photo");
         await setMythFile(edit.id, which, ref, true).catch((err: Error) => mythProblems.push(`${which === "voice" ? "Question voice" : "Doctor's photo"} not added: ${err.message}`));
+      }
+      if (input.kind === "ask-expert" && input.question?.voice) {
+        progress(0.95, "Question voice");
+        await setQuestionVoice(edit.id, input.question.voice, true).catch((err: Error) => mythProblems.push(`Question voice not added: ${err.message}`));
       }
       const { defaultTimeline, recordingTranscript, transcribeMythVoice } = await import("@/lib/render");
       const rec = (await getEdit(edit.id))!.recording;

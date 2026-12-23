@@ -148,7 +148,7 @@ export function SpeakerFields({ speaker, chosen, onSpeaker, onChoose, patient = 
         ),
       )}
       {!found && !pickHospital && (
-        <Field label="Logo and end screen" htmlFor="sp-hospital" hint="The hospital line doesn’t name one of the hospitals, so choose whose logo and end screen to use." className="@c2:col-span-2">
+        <Field label="Logo and end screen" htmlFor="sp-hospital" className="@c2:col-span-2">
           <Select value={chosen} onValueChange={onChoose}>
             <SelectTrigger id="sp-hospital" className="@c2:max-w-[384px]">
               <SelectValue placeholder="Choose the hospital">{chosen ? hospitalName(chosen) : null}</SelectValue>

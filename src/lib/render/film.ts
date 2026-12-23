@@ -10,10 +10,11 @@ import type { AudioAnalysis } from "@/lib/media/audio";
 import { FFMPEG, ffmpeg } from "@/lib/media/ffmpeg";
 import { probe, type Probe } from "@/lib/media/probe";
 import { QSV_INPUT, qsvFor } from "@/lib/media/hwaccel";
-import { cleanVoice, keptVoice, levelVoice, matchQuestions, MYTH_LIMITER_WORK_DB, questionPitchFilter, VOICE_TARGET_LUFS, voiceChain, voiceLevel, voiceTone, type VoiceLevel } from "@/lib/media/voice";
+import { keptVoice, levelVoice, matchQuestions, MYTH_LIMITER_WORK_DB, questionPitchFilter, VOICE_TARGET_LUFS, voiceChain, voiceLevel, voiceTone, type VoiceLevel } from "@/lib/media/voice";
 import { GUARD } from "./guard";
 import { guardLineRaster } from "./guard-text";
 import { musicLoudness, mythMusicLevels } from "./music";
+import { QUESTION } from "./ask-expert";
 import { captionRaster, gradientRaster, LONG_SUBTITLE, shortTextRaster, shortTextSlideX, subtitlePages, subtitleRaster, titleBackgroundRaster, titleCardRaster } from "./layouts";
 import { BGCUT, brollFadeRaster, phraseRaster, phraseStates } from "./bgcut";
 import { TESTIMONIAL, testimonialCaptionRaster, testimonialLongCaptionRaster } from "./testimonial";
@@ -41,6 +42,8 @@ const JOIN_FADE = 0.012;
  */
 const MUSIC_BED_DB = -9;
 const MUSIC_END_DB = 6;
+/** Ask the Expert: the question voice this far under the doctor (dB). */
+const QUESTION_UNDER_DB = -2;
 /** The limiter keeps loud voices near this; the music is set against what is actually heard. */
 const VOICE_CEILING_LUFS = -9;
 /** End-screen music never louder than this (Shorts 2 end screen measures −6.0 LUFS). */
@@ -113,7 +116,15 @@ export type FilmInput = {
    * and the "Stay tuned for Part n" card before the end screen (null: none).
    */
   doctorStory?: { partCard: { file: string; length: number } | null };
+  /** Ask the Expert (ask-expert.ts): the recording of the question read aloud, played over timeline.question. */
+  question?: { voice: string } | null;
   onProgress?: (fraction: number) => void;
+  /**
+   * A preview (2026-12-22): only these seconds of the film (its own time, end screen included), at half size. Only the
+   * chunks they fall in are made, and they are the film's own chunks, kept with the others, so the render that follows
+   * uses them as they are.
+   */
+  window?: { start: number; end: number };
 };
 
 /** A full-frame overlay fed only for its own seconds. */
@@ -641,7 +652,7 @@ export async function renderFilm(given: FilmInput): Promise<FilmResult> {
         if (!inChunk(p)) continue;
         const q = local(p);
         if (t.format === "short") {
-          const r = shortTextRaster(q.text, q.size, q.keywords, t.textColours ?? "lines");
+          const r = shortTextRaster(q.text, q.size, q.keywords, t.textColours ?? "lines", q.breakAt);
           const k = await stillPng(r);
           graph.push(`[${k}]${STILL_TO_FILM},${hold(q.end - q.start)},${at(q.start)}[tx${ti}]`);
           overlay(`tx${ti++}`, q.start, q.end, shortTextSlideX(r.left, q.start), String(r.top));
@@ -824,7 +835,13 @@ export async function renderFilm(given: FilmInput): Promise<FilmResult> {
   }
   jobs.push({ job: await endJob(), frames: endFrames });
   const fileOf = (j: Job) => path.join(pieceDir, `${j.key}.mp4`);
-  const todo = jobs.filter((j) => !existsSync(fileOf(j.job)));
+  // A preview: the chunks its seconds fall in, and where the first of them starts.
+  const win = f.window ? { start: Math.max(0, f.window.start), end: Math.min(total, f.window.end) } : null;
+  const starts = [...cuts.slice(0, -1), filmFrames].map((k) => k / fpsNum);
+  const ends = [...cuts.slice(1), filmFrames + endFrames].map((k) => k / fpsNum);
+  const wanted = win ? jobs.filter((_, i) => ends[i] > win.start + 1e-6 && starts[i] < win.end - 1e-6) : jobs;
+  const wantedFrom = win ? starts[jobs.indexOf(wanted[0])] : 0;
+  const todo = wanted.filter((j) => !existsSync(fileOf(j.job)));
   lap(`picture planned (${jobs.length} chunks, ${todo.length} to make)`);
 
   // 10. Sound, the whole film in one pass: the voice at its level, music bed, question voice, whooshes, limiter.
@@ -833,7 +850,10 @@ export async function renderFilm(given: FilmInput): Promise<FilmResult> {
   // Myth vs Fact: only the gaps are cleaned, so no word of the doctor's is ever lowered.
   // Guard of Honour: music only, so there is no voice to clean or measure.
   const musicOnly = !!t.dissolve;
-  const cleaned = snd.denoise && !musicOnly ? await (f.myth ? keptVoice(f.raw) : cleanVoice(f.raw)) : null;
+  // Every type since 2026-12-22 ("Stroke Can Change Your Life In Minutes": in a noisy room the cleaning took parts of the
+  // doctor's words with the noise, and the voice broke up): only the gaps are cleaned; while the doctor speaks, the
+  // recording is used (with some of the cleaned sound when the room is loud).
+  const cleaned = snd.denoise && !musicOnly ? await keptVoice(f.raw) : null;
   // Myth vs Fact: the doctor's level evened out along the answers, so it stays beside the question voice's.
   const clean = f.myth?.voice ? await levelVoice(cleaned ?? f.raw, t.segments, path.join(f.workDir, "doctor-level.wav")) : cleaned;
   lap("clean voice");
@@ -875,7 +895,10 @@ export async function renderFilm(given: FilmInput): Promise<FilmResult> {
       speech.push(`[sa${i}]`);
     }
     graph.push(speech.length > 1 ? `${speech.join("")}concat=n=${speech.length}:v=0:a=1[speech]` : `${speech[0]}anull[speech]`);
-    graph.push(`[speech]${voiceChain(level.gain, pre)},apad=whole_dur=${r3(total)}[sp]`);
+    // Ask the Expert: the doctor is not heard while the question voice asks.
+    const asked = t.question?.voice && f.question?.voice ? { ...t.question, voice: t.question.voice } : null;
+    const hush = asked ? `,volume=0:enable='between(t,${r3(asked.start)},${r3(asked.end)})'` : "";
+    graph.push(`[speech]${voiceChain(level.gain, pre)}${hush},apad=whole_dur=${r3(total)}[sp]`);
     const speechLufs = Math.min(level.loudness, VOICE_CEILING_LUFS);
     const mix = ["[sp]"];
     // BG cut and Myth vs Fact have their own music, used unless a track is chosen in the Sound tab.
@@ -938,6 +961,18 @@ export async function renderFilm(given: FilmInput): Promise<FilmResult> {
         );
         mix.push(`[qvd${i}]`);
       });
+    }
+
+    // Ask the Expert: the question voice, its speech only, from just after the shot starts; a little under the doctor
+    // (the reference: ≈ 2.5 dB), never past the shot.
+    if (asked) {
+      const k = input(["-i", f.question!.voice]);
+      const len = Math.max(0.1, Math.min(asked.voice.to - asked.voice.from, asked.end - asked.start - QUESTION.lead - 0.05));
+      const [matched] = await matchQuestions(f.question!.voice, [asked.voice], { file: clean ?? f.raw, segments: t.segments }, speechLufs + QUESTION_UNDER_DB, LIMIT);
+      graph.push(
+        `[${k}:a]aresample=48000,aformat=channel_layouts=stereo,${questionPitchFilter(snd.questionPitch)}atrim=start=${r3(asked.voice.from)}:duration=${r3(len)},asetpts=PTS-STARTPTS,${matched},afade=t=in:d=0.02,afade=t=out:st=${r3(Math.max(0, len - 0.05))}:d=0.05,adelay=${Math.round((asked.start + QUESTION.lead) * 1000)}:all=1[askq]`,
+      );
+      mix.push("[askq]");
     }
 
     // Transition whoosh: one copy per doctor ↔ b-roll cut, its loudest moment on the cut; in Myth vs Fact as the
@@ -1003,6 +1038,25 @@ export async function renderFilm(given: FilmInput): Promise<FilmResult> {
     existsSync(mixFile) ? Promise.resolve() : encode(sound, mixFile, ["-map", "[aout]", "-c:a", "pcm_f32le", "-ar", "48000", "-t", r3(total)]),
   ]);
   lap(`made ${todo.length} of ${jobs.length} chunks and the sound`);
+
+  // A preview: its seconds of the chunks and the sound, at half size, quick to make and to send.
+  if (win) {
+    const list = path.join(f.workDir, "chunks.txt");
+    await writeFile(list, wanted.map(({ job }) => `file '${fileOf(job).replace(/\\/g, "/").replace(/'/g, "'\\''")}'`).join("\n"));
+    const d = r3(win.end - win.start);
+    await ffmpeg([
+      "-f", "concat", "-safe", "0", "-i", list, "-i", mixFile,
+      "-filter_complex", `[0:v]trim=start=${r3(win.start - wantedFrom)}:duration=${d},setpts=PTS-STARTPTS,scale=iw/2:-2[v];[1:a]atrim=start=${r3(win.start)}:duration=${d},asetpts=PTS-STARTPTS[a]`,
+      "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", f.out,
+    ]);
+    f.onProgress?.(1);
+    return {
+      duration: total,
+      voice: { ...level, denoise: clean ? ("deepfilter" as const) : fallback ? ("ffmpeg" as const) : null },
+      hardware: qsv,
+      pieces: { made: todo.length, reused: wanted.length - todo.length },
+    };
+  }
 
   // 11. The chunks joined as they are, the sound added; the thumbnail rides along as a cover picture.
   const list = path.join(f.workDir, "chunks.txt");

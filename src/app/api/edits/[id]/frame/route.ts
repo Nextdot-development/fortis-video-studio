@@ -2,7 +2,7 @@ import { getEdit } from "@/lib/edits";
 import { ffmpegOutput } from "@/lib/media/ffmpeg";
 import { CANVAS, COLOUR_KEYS, framingChain, lutyuv, smoothChain, withDefaults, type Colour, type Framing } from "@/lib/render/settings";
 
-/** One frame of the raw recording, framed and graded exactly as the render will (same filters), at half size. */
+/** One frame of the raw recording, framed and graded exactly as the render will (same filters), at half size (full size with ?full=1, for a close look). */
 export async function GET(req: Request, ctx: RouteContext<"/api/edits/[id]/frame">) {
   const edit = await getEdit((await ctx.params).id);
   const file = edit?.recording?.path;
@@ -15,8 +15,9 @@ export async function GET(req: Request, ctx: RouteContext<"/api/edits/[id]/frame
   const saved = withDefaults(edit.settings as never).framing;
   const framing: Framing = Object.fromEntries((["zoom", "x", "y"] as const).map((k) => [k, q.has(k) ? Number(q.get(k)) : saved[k]])) as Framing;
   const { w, h } = CANVAS[edit.format ?? "long"];
-  const W = Math.round(w / 2), H = Math.round(h / 2);
-  const grade = [lutyuv(colour), smoothChain(colour, 0.5)].filter(Boolean).join(",");
+  const scale = q.get("full") === "1" ? 1 : 0.5;
+  const W = Math.round(w * scale), H = Math.round(h * scale);
+  const grade = [lutyuv(colour), smoothChain(colour, scale)].filter(Boolean).join(",");
   const t = Math.max(0, Math.min(Number(q.get("t") ?? 1), (edit.recording?.duration ?? 2) - 0.1));
   const jpg = await ffmpegOutput([
     "-ss", String(t), "-i", file, "-frames:v", "1",
